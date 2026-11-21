@@ -91,35 +91,214 @@ def _merge_config(overrides: Optional[Mapping[str, Any]]) -> dict:
     return merged
 
 
+# ---------------------------------------------------------------------------
+# Configuration validation
+#
+# Rules were checked against the MetaDrive 0.4.3 source (tag MetaDrive-0.4.3);
+# the reason for each non-obvious rule is given next to it. Validation never
+# casts or modifies the config: it either passes or raises ValueError naming the
+# exact key and the offending value.
+# ---------------------------------------------------------------------------
+
+#: Keys that must be real ``bool`` objects (0/1, "true", None, ... are rejected).
+_BOOL_KEYS = (
+    "image_observation",
+    "norm_pixel",
+    "image_on_cuda",
+    "use_render",
+    "show_interface",
+    "use_lateral_reward",
+    "truncate_as_terminate",
+    "out_of_route_done",
+    "out_of_road_done",
+    "on_continuous_line_done",
+    "on_broken_line_done",
+    "crash_vehicle_done",
+    "crash_object_done",
+    "crash_human_done",
+)
+
+#: DriveMind invariants: key -> (required value, reason).
+_REQUIRED_BOOLS = {
+    "image_observation": (
+        True,
+        "the policy consumes RGB images; with False and use_render=False MetaDrive "
+        "also drops all camera sensors",
+    ),
+    "norm_pixel": (True, "image bounds are float32 in [0, 1]"),
+    "image_on_cuda": (False, "images must be numpy arrays"),
+    "use_render": (False, "training is headless"),
+    "show_interface": (False, "training is headless"),
+}
+
+#: Integer settings -> minimum allowed value.
+_INT_MINIMUMS = {
+    "num_scenarios": 1,
+    "start_seed": 0,
+    "stack_size": 1,
+    "horizon": 1,
+}
+
+#: Terminal rewards / penalties. MetaDrive applies penalties as ``-penalty``,
+#: so a negative penalty would silently become a bonus.
+_NON_NEGATIVE_REWARD_KEYS = (
+    "success_reward",
+    "out_of_road_penalty",
+    "crash_vehicle_penalty",
+    "crash_object_penalty",
+    "crash_sidewalk_penalty",
+)
+
+#: Per-step reward coefficients. Signed values can be legitimate experiments.
+_SIGNED_REWARD_KEYS = ("driving_reward", "speed_reward")
+
+
+def _describe(value: Any) -> str:
+    return f"{value!r} ({type(value).__name__})"
+
+
 def _require_int(config: Mapping[str, Any], key: str, minimum: int) -> int:
+    """Return config[key] if it is an integer >= minimum (bool/float/str rejected)."""
     value = config.get(key)
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, numbers.Integral)
-        or value < minimum
-    ):
-        raise ValueError(
-            f"Config '{key}' must be an integer >= {minimum}, got {value!r}"
-        )
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+        raise ValueError(f"Config '{key}' must be an integer, got {_describe(value)}")
+    if value < minimum:
+        raise ValueError(f"Config '{key}' must be >= {minimum}, got {value!r}")
     return int(value)
 
 
+def _require_bool(
+    config: Mapping[str, Any],
+    key: str,
+    expected: Optional[bool] = None,
+    reason: str = "",
+) -> bool:
+    """Return config[key] if it is a real bool (and equals ``expected`` when given)."""
+    value = config.get(key)
+    if not isinstance(value, bool):
+        raise ValueError(
+            f"Config '{key}' must be a bool (True/False), got {_describe(value)}"
+        )
+    if expected is not None and value is not expected:
+        raise ValueError(
+            f"Config '{key}' must be {expected} for DriveMindEnv ({reason}), got {value!r}"
+        )
+    return value
+
+
+def _require_real(
+    config: Mapping[str, Any],
+    key: str,
+    *,
+    minimum: Optional[float] = None,
+    maximum: Optional[float] = None,
+    positive: bool = False,
+) -> float:
+    """Return config[key] as float if it is a finite real number within the bounds.
+
+    The returned float is for checking only; the config itself is never modified.
+    """
+    value = config.get(key)
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise ValueError(f"Config '{key}' must be a real number, got {_describe(value)}")
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"Config '{key}' is too large to be a finite float: {value!r}") from exc
+    if not np.isfinite(number):
+        raise ValueError(f"Config '{key}' must be finite, got {value!r}")
+    if positive and number <= 0.0:
+        raise ValueError(f"Config '{key}' must be > 0, got {value!r}")
+    if minimum is not None and number < minimum:
+        raise ValueError(f"Config '{key}' must be >= {minimum}, got {value!r}")
+    if maximum is not None and number > maximum:
+        raise ValueError(f"Config '{key}' must be <= {maximum}, got {value!r}")
+    return number
+
+
+def _validate_camera_config(config: Mapping[str, Any]) -> None:
+    """The configured image source must be an RGB camera with a valid resolution.
+
+    MetaDrive sensor entries are ``(SensorClass, width, height)``; the exact
+    length matters because the entry is unpacked as constructor arguments.
+    The observation is ``(height, width, channels, stack_size)``; any positive
+    width/height is supported by this wrapper, so 84 x 84 is not enforced.
+    """
+    sensors = config.get("sensors")
+    if not isinstance(sensors, Mapping):
+        raise ValueError(f"Config 'sensors' must be a mapping, got {_describe(sensors)}")
+    vehicle_config = config.get("vehicle_config")
+    if not isinstance(vehicle_config, Mapping):
+        raise ValueError(
+            f"Config 'vehicle_config' must be a mapping, got {_describe(vehicle_config)}"
+        )
+
+    source = vehicle_config.get("image_source")
+    if not isinstance(source, str) or source not in sensors:
+        raise ValueError(
+            f"Config 'vehicle_config.image_source'={source!r} must name an entry of "
+            f"'sensors' (available: {sorted(map(str, sensors))})"
+        )
+
+    spec = sensors[source]
+    if not isinstance(spec, (tuple, list)) or len(spec) != 3:
+        raise ValueError(
+            f"Config 'sensors[{source!r}]' must be (RGBCamera, width, height), got {spec!r}"
+        )
+    sensor_cls, width, height = spec
+    if not (isinstance(sensor_cls, type) and issubclass(sensor_cls, RGBCamera)):
+        raise ValueError(
+            f"Config 'sensors[{source!r}]' must use RGBCamera (or a subclass), got {sensor_cls!r}"
+        )
+    for name, size in (("width", width), ("height", height)):
+        if isinstance(size, bool) or not isinstance(size, numbers.Integral) or size < 1:
+            raise ValueError(
+                f"Config 'sensors[{source!r}]' {name} must be a positive integer, got {_describe(size)}"
+            )
+
+
+def _validate_timestep_config(config: Mapping[str, Any]) -> None:
+    """Explicit timing keys must be well-typed, and the resulting dt valid.
+
+    ``decision_repeat`` must be an int because MetaDrive uses it as a loop count.
+    The final dt comes from ``dt_from_config`` (single source of truth); it
+    raises for zero, negative, NaN or infinite values.
+    """
+    if "physics_world_step_size" in config:
+        _require_real(config, "physics_world_step_size", positive=True)
+    if "decision_repeat" in config:
+        _require_int(config, "decision_repeat", 1)
+    dt_from_config(config)
+
+
 def _validate_config(config: Mapping[str, Any]) -> None:
-    if not config.get("image_observation"):
-        raise ValueError("DriveMindEnv requires image_observation=True.")
-    if not config.get("norm_pixel"):
-        raise ValueError(
-            "DriveMindEnv requires norm_pixel=True (image bounds are [0, 1])."
-        )
-    if config.get("image_on_cuda"):
-        raise ValueError("DriveMindEnv requires image_on_cuda=False (numpy images).")
-    _require_int(config, "num_scenarios", 1)
-    _require_int(config, "start_seed", 0)
-    source = config.get("vehicle_config", {}).get("image_source")
-    if source not in config.get("sensors", {}):
-        raise ValueError(
-            f"vehicle_config.image_source={source!r} does not match any key in 'sensors'."
-        )
+    """Validate a merged DriveMind/MetaDrive config. Raises ValueError, never mutates."""
+    for key in _BOOL_KEYS:
+        expected, reason = _REQUIRED_BOOLS.get(key, (None, ""))
+        _require_bool(config, key, expected, reason)
+
+    for key, minimum in _INT_MINIMUMS.items():
+        _require_int(config, key, minimum)
+
+    # MetaDrive 0.4.3 enforces no range. DriveMind restricts it to [0, 1] (a
+    # fraction of spawn points): values < -0.01 give a negative slice length in
+    # the traffic manager, and values > 1 silently saturate.
+    _require_real(config, "traffic_density", minimum=0.0, maximum=1.0)
+
+    for key in _NON_NEGATIVE_REWARD_KEYS:
+        _require_real(config, key, minimum=0.0)
+    for key in _SIGNED_REWARD_KEYS:
+        _require_real(config, key)
+
+    _validate_camera_config(config)
+    _validate_timestep_config(config)
+
+    # The wrapper uses the single-agent API (`env.agent`) and a continuous
+    # Box(-1, 1, (2,)) action space; these keys are absent from our defaults,
+    # so they are checked only when explicitly supplied.
+    for key in ("is_multi_agent", "discrete_action"):
+        if key in config:
+            _require_bool(config, key, False, "single-agent continuous control only")
 
 
 class DriveMindEnv(gym.Env):

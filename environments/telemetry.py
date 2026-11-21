@@ -79,7 +79,12 @@ def dt_from_config(*configs: Any) -> float:
         raise TelemetryError(
             f"Invalid timing config: physics_world_step_size={step_f}, decision_repeat={repeat_f}"
         )
-    return step_f * repeat_f
+    dt = step_f * repeat_f
+    if not math.isfinite(dt):
+        raise TelemetryError(
+            f"Decision timestep overflowed: physics_world_step_size={step_f} * decision_repeat={repeat_f}"
+        )
+    return dt
 
 
 def _read_scalar(vehicle: Any, name: str) -> float:
