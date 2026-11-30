@@ -1,6 +1,13 @@
 import argparse
 import time
 import numpy as np
+
+import sys
+from pathlib import Path
+
+METADRIVE_SOURCE = Path(__file__).resolve().parent / "metadrive"
+sys.path.insert(0, str(METADRIVE_SOURCE))
+
 from metadrive import MetaDriveEnv
 
 
@@ -11,9 +18,7 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--no-render", action="store_true")
     parser.add_argument(
-        "--action-mode",
-        choices=["random", "straight"],
-        default="random"
+        "--action-mode", choices=["random", "straight"], default="random"
     )
     args = parser.parse_args()
 
