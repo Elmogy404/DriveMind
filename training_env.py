@@ -1,27 +1,38 @@
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
 from environments import DriveMindEnv
+from training.config import TrainingConfig
 
 
-def make_env():
-    return DriveMindEnv(
-        {
-            "num_scenarios": 1,
-            "start_seed": 4101,
-        }
-    )
+def make_env(config=None):
+    if config is None:
+        config = TrainingConfig()
+
+    def _init():
+        return DriveMindEnv({
+            "num_scenarios": config.num_scenarios,
+            "start_seed": config.start_seed,
+        })
+
+    return _init
 
 
-def create_training_env():
-    vec_env = DummyVecEnv([make_env])
+def create_training_env(config=None):
+    if config is None:
+        config = TrainingConfig()
+
+    vec_env = DummyVecEnv([
+        make_env(config)
+        for _ in range(config.num_envs)
+    ])
 
     env = VecNormalize(
         vec_env,
         training=True,
-        norm_obs=True,
-        norm_reward=False,
+        norm_obs=config.normalize_observations,
+        norm_reward=config.normalize_rewards,
         norm_obs_keys=["telemetry"],
-        clip_obs=10.0,
+        clip_obs=config.clip_obs,
         epsilon=1e-8,
     )
 
@@ -29,7 +40,10 @@ def create_training_env():
 
 
 if __name__ == "__main__":
-    env = create_training_env()
+    import numpy as np
+
+    config = TrainingConfig()
+    env = create_training_env(config)
 
     try:
         obs = env.reset()
@@ -37,9 +51,11 @@ if __name__ == "__main__":
         print("Starting telemetry normalization test...")
 
         for step in range(100):
-            import numpy as np
+            action = np.array(
+                [env.action_space.sample()],
+                dtype=np.float32
+            )
 
-            action = np.array([env.action_space.sample()], dtype=np.float32)
             obs, rewards, dones, infos = env.step(action)
 
             if step % 20 == 0:
@@ -47,10 +63,6 @@ if __name__ == "__main__":
                 print("Normalized telemetry:", obs["telemetry"])
                 print("Running mean:", env.obs_rms["telemetry"].mean)
                 print("Running variance:", env.obs_rms["telemetry"].var)
-
-        print("\nFinal normalization statistics:")
-        print("Mean:", env.obs_rms["telemetry"].mean)
-        print("Variance:", env.obs_rms["telemetry"].var)
 
         print("\nNormalization test completed!")
 

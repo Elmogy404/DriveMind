@@ -1,36 +1,91 @@
+import numpy as np
+import torch
+
 from stable_baselines3 import PPO
-from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
+from stable_baselines3.common.vec_env import VecNormalize
 
-from training_env import make_env
+from training.config import TrainingConfig
+from training_env import create_training_env
 
-CHECKPOINT_DIR = "checkpoints"
 
-base_env = DummyVecEnv([make_env])
+def verify_checkpoint():
+    config = TrainingConfig()
 
-env = VecNormalize.load(
-    f"{CHECKPOINT_DIR}/vecnormalize.pkl",
-    base_env
-)
+    model_path = config.checkpoint_dir / "final_model.zip"
+    vecnormalize_path = (
+        config.checkpoint_dir / "final_vecnormalize.pkl"
+    )
 
-env.training = False
-env.norm_reward = False
+    print("=" * 50)
+    print("DriveMind Checkpoint Verification")
+    print("=" * 50)
 
-model = PPO.load(
-    f"{CHECKPOINT_DIR}/drivemind_ppo",
-    env=env
-)
+    # Check files
+    assert model_path.exists(), f"Missing model: {model_path}"
+    assert vecnormalize_path.exists(), (
+        f"Missing normalization file: {vecnormalize_path}"
+    )
 
-obs = env.reset()
+    print("\nCheckpoint files found.")
 
-action, _ = model.predict(obs, deterministic=True)
+    # Create environment
+    env = create_training_env(config)
 
-print("Loaded timesteps:", model.num_timesteps)
-print("Action:", action)
-print("Action shape:", action.shape)
+    try:
+        # Load saved normalization statistics
+        env = VecNormalize.load(
+            str(vecnormalize_path),
+            env.venv
+        )
 
-assert action.shape == (1, 2)
+        env.training = False
+        env.norm_reward = False
 
-print("CHECKPOINT VERIFICATION PASSED!")
+        print("VecNormalize loaded successfully.")
 
-env.close()
+        # Load PPO model
+        model = PPO.load(
+            str(model_path),
+            env=env,
+            device="cuda"
+        )
 
+        print("PPO model loaded successfully.")
+        print("Model device:", model.device)
+        print("Loaded timesteps:", model.num_timesteps)
+
+        assert model.device.type == "cuda"
+
+        # Reset environment
+        obs = env.reset()
+
+        # Predict action
+        action, _ = model.predict(
+            obs,
+            deterministic=True
+        )
+
+        print("\nPredicted action:", action)
+
+        assert action.shape == (1, 2)
+        assert np.isfinite(action).all()
+        assert np.all(action >= -1.0)
+        assert np.all(action <= 1.0)
+
+        print("Action validation passed.")
+
+        # Execute one simulation step
+        obs, rewards, dones, infos = env.step(action)
+
+        print("Simulation step executed successfully.")
+        print("Reward:", rewards)
+        print("Done:", dones)
+
+        print("\nCHECKPOINT VERIFICATION PASSED!")
+
+    finally:
+        env.close()
+
+
+if __name__ == "__main__":
+    verify_checkpoint()
