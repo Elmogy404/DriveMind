@@ -16,10 +16,10 @@ def test_feature_extractor():
     # Define MetaDrive observation space
     observation_space = spaces.Dict({
         "image": spaces.Box(
-            low=0.0,
-            high=1.0,
+            low=0,
+            high=255,
             shape=(84, 84, 3, 3),
-            dtype=np.float32
+            dtype=np.uint8
         ),
 
         "telemetry": spaces.Box(
@@ -38,9 +38,9 @@ def test_feature_extractor():
 
     # Create a batch of 4 observations
     observations = {
-        "image": torch.rand(
-            4, 84, 84, 3, 3,
-            dtype=torch.float32
+        "image": torch.randint(
+            0, 256, (4, 84, 84, 3, 3),
+            dtype=torch.uint8
         ).to(device),
 
         "telemetry": torch.rand(

@@ -5,18 +5,18 @@ from pathlib import Path
 @dataclass
 class TrainingConfig:
     # Experiment
-    experiment_name: str = "ppo_vision_telemetry"
+    experiment_name: str = "ppo_vision_telemetry_uint8"
     seed: int = 4101
 
     # Environment
-    resume_training: bool = True
+    resume_training: bool = False
     num_envs: int = 1
     start_seed: int = 4101
     num_scenarios: int = 20
 
 
     # PPO
-    total_timesteps: int = 10_000
+    total_timesteps: int = 5120
     learning_rate: float = 3e-4
     n_steps: int = 512
     batch_size: int = 64

@@ -1,5 +1,5 @@
+import numpy as np
 import torch
-import torch.nn as nn
 
 from gymnasium import spaces
 from stable_baselines3.common.torch_layers import BaseFeaturesExtractor
@@ -18,20 +18,29 @@ class DriveMindFeatureExtractor(BaseFeaturesExtractor):
         telemetry_feature_dim: int = 64,
         features_dim: int = 256,
     ):
+
         super().__init__(
             observation_space,
             features_dim=features_dim
         )
 
-        # Get observation spaces
         image_space = observation_space.spaces["image"]
         telemetry_space = observation_space.spaces["telemetry"]
 
-        # Validate image shape
         if len(image_space.shape) != 4:
             raise ValueError(
                 f"Expected image shape (H, W, C, F), "
                 f"got {image_space.shape}"
+            )
+
+        if image_space.dtype != np.uint8:
+            raise ValueError(
+                f"Expected uint8 image, got {image_space.dtype}"
+            )
+
+        if image_space.low.min() != 0 or image_space.high.max() != 255:
+            raise ValueError(
+                "Expected image range [0, 255]."
             )
 
         height, width, channels, frames = image_space.shape
@@ -40,7 +49,6 @@ class DriveMindFeatureExtractor(BaseFeaturesExtractor):
         self.image_height = height
         self.image_width = width
 
-        # Validate telemetry dimension
         telemetry_dim = telemetry_space.shape[0]
 
         if telemetry_dim != 6:
@@ -48,7 +56,6 @@ class DriveMindFeatureExtractor(BaseFeaturesExtractor):
                 f"Expected 6 telemetry features, got {telemetry_dim}"
             )
 
-        # Encoders
         self.cnn_encoder = CNNEncoder(
             output_dim=image_feature_dim
         )
@@ -58,7 +65,6 @@ class DriveMindFeatureExtractor(BaseFeaturesExtractor):
             output_dim=telemetry_feature_dim
         )
 
-        # Feature fusion
         self.fusion = FeatureFusion(
             image_feature_dim=image_feature_dim,
             telemetry_feature_dim=telemetry_feature_dim,
@@ -70,19 +76,12 @@ class DriveMindFeatureExtractor(BaseFeaturesExtractor):
         image = observations["image"]
         telemetry = observations["telemetry"]
 
-        # Input image:
-        # (Batch, Height, Width, Channels, Frames)
-
         batch_size = image.shape[0]
 
-        # Convert to:
-        # (Batch, Frames, Channels, Height, Width)
-
+        # (B, H, W, C, F) -> (B, F, C, H, W)
         image = image.permute(0, 4, 3, 1, 2)
 
-        # Merge frames and RGB channels:
-        # (Batch, 9, Height, Width)
-
+        # (B, F, C, H, W) -> (B, 9, H, W)
         image = image.reshape(
             batch_size,
             self.image_channels,
@@ -90,13 +89,16 @@ class DriveMindFeatureExtractor(BaseFeaturesExtractor):
             self.image_width
         )
 
-        # Extract visual features
+        # Convert uint8 [0, 255] -> float32 [0, 1].
+        # This runs on the tensor's current device.
+        image = image.to(dtype=torch.float32).div_(255.0)
+
         image_features = self.cnn_encoder(image)
 
-        # Extract telemetry features
-        telemetry_features = self.telemetry_encoder(telemetry)
+        telemetry_features = self.telemetry_encoder(
+            telemetry
+        )
 
-        # Combine both representations
         fused_features = self.fusion(
             image_features,
             telemetry_features

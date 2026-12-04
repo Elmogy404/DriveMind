@@ -207,7 +207,7 @@ class TestBooleanValidation:
         "key,value",
         [
             ("image_observation", False),
-            ("norm_pixel", False),
+            ("norm_pixel", True),
             ("image_on_cuda", True),
             ("use_render", True),
             ("show_interface", True),
@@ -422,7 +422,7 @@ class TestConstructorWithDummySimulator:
             assert dummy_metadrive.instances == 1
             assert set(env.observation_space.spaces) == {"image", "telemetry"}
             assert env.observation_space["image"].shape == (84, 84, 3, 3)
-            assert env.observation_space["image"].dtype == np.float32
+            assert env.observation_space["image"].dtype == np.uint8
             assert env.observation_space["telemetry"].shape == (6,)
             assert env.action_space.shape == (2,)
             assert env.action_space.dtype == np.float32
@@ -471,8 +471,8 @@ def _check_episode(config, expected_image_shape, n_steps=3):
         for step in range(n_steps + 1):
             assert set(obs) == {"image", "telemetry"}
             assert obs["image"].shape == expected_image_shape
-            assert obs["image"].dtype == np.float32
-            assert obs["image"].min() >= 0.0 and obs["image"].max() <= 1.0
+            assert obs["image"].dtype == np.uint8
+            assert obs["image"].min() >= 0 and obs["image"].max() <= 255
             assert obs["telemetry"].shape == (6,) and obs["telemetry"].dtype == np.float32
             assert env.observation_space.contains(obs)
             if step == n_steps:
