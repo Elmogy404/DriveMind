@@ -10,9 +10,10 @@ class TrainingConfig:
 
     # Environment
     resume_training: bool = False
-    # 2 workers is the known-stable SubprocVecEnv configuration on the WSL2
-    # machine. Raise it only after benchmarking memory on the target machine.
-    num_envs: int = 2
+    # 3 workers fit the 8 GB WSL instance. Held-out evaluation runs only
+    # after the training workers are closed, so it does not add steady-state
+    # memory pressure.
+    num_envs: int = 3
     start_seed: int = 4101
     # Training pool: seeds 4101..14100. Scenario order is random per reset, so
     # the model sees a broad, changing set of maps instead of 20 fixed ones.
@@ -28,7 +29,7 @@ class TrainingConfig:
 
 
     # PPO
-    total_timesteps: int = 5120
+    total_timesteps: int = 200_000
     learning_rate: float = 3e-4
     n_steps: int = 512
     batch_size: int = 64
@@ -54,8 +55,19 @@ class TrainingConfig:
     normalize_rewards: bool = False
     clip_obs: float = 10.0
 
-    # Checkpoints
-    checkpoint_frequency: int = 2_000
+    # Checkpoints and evaluation. Frequencies are in environment steps.
+    checkpoint_frequency: int = 50_000
+    eval_enabled: bool = True
+    eval_frequency: int = 50_000
+    n_eval_episodes: int = 5
+    eval_start_seed: int = 100_000
+    # Evaluate on the same map size as training. The eval worker is created
+    # only for the duration of an evaluation, so the memory cost is transient.
+    eval_map_region_size: int = 1024
+    eval_deterministic: bool = True
+
+    # Final artifact bundle.
+    export_bundle: bool = True
 
     # Paths
     project_dir: Path = Path(__file__).resolve().parent.parent
@@ -72,9 +84,14 @@ class TrainingConfig:
     def tensorboard_dir(self):
         return self.log_dir / "tensorboard"
 
+    @property
+    def bundles_dir(self):
+        return self.project_dir / "bundles"
+
     def create_directories(self):
         self.checkpoint_dir.mkdir(parents=True, exist_ok=True)
         self.tensorboard_dir.mkdir(parents=True, exist_ok=True)
+        self.bundles_dir.mkdir(parents=True, exist_ok=True)
 
 
 if __name__ == "__main__":

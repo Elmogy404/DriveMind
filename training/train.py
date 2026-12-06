@@ -1,16 +1,107 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Optional
+
 import torch
 
 from stable_baselines3 import PPO
-from stable_baselines3.common.callbacks import CheckpointCallback
+from stable_baselines3.common.callbacks import CallbackList, CheckpointCallback
 from stable_baselines3.common.vec_env import VecNormalize
 
+from training.checkpoint import export_bundle
 from training.config import TrainingConfig
-from training_env import create_training_env
+from training_env import create_training_env, create_training_venv
 from vision.feature_extractor import DriveMindFeatureExtractor
 
 
-def train():
-    config = TrainingConfig()
+def _load_normalized_env(
+    config: TrainingConfig,
+    vecnormalize_path: Path,
+) -> VecNormalize:
+    """Create fresh MetaDrive workers and restore saved normalization stats."""
+    raw_env = create_training_venv(config)
+    env = VecNormalize.load(str(vecnormalize_path), raw_env)
+    env.training = True
+    return env
+
+
+def _run_heldout_evaluation(
+    config: TrainingConfig,
+    model_path: Path,
+    vecnormalize_path: Path,
+    output_dir: Path,
+) -> dict:
+    """Evaluate with the training renderers stopped.
+
+    MetaDrive/Panda3D deadlocks on WSL2 if a held-out environment is created
+    while the training workers are still alive.  Running the existing offline
+    evaluator in a fresh process, after closing the training env, is reliable
+    and also keeps peak memory to four MetaDrive instances at most.
+    """
+    project_root = Path(__file__).resolve().parent.parent
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    command = [
+        sys.executable,
+        "-m",
+        "evaluation.evaluate_ppo",
+        "--model",
+        str(model_path),
+        "--vecnormalize",
+        str(vecnormalize_path),
+        "--episodes",
+        str(config.n_eval_episodes),
+        "--start-seed",
+        str(config.eval_start_seed),
+        "--train-start-seed",
+        str(config.start_seed),
+        "--train-num-scenarios",
+        str(config.num_scenarios),
+        "--output-dir",
+        str(output_dir),
+        # Inference is tiny compared with environment stepping. CPU avoids
+        # adding another CUDA context to the post-training evaluation process.
+        "--device",
+        "cpu",
+    ]
+    if not config.eval_deterministic:
+        command.append("--stochastic")
+
+    process_env = os.environ.copy()
+    # Include the project and its bundled MetaDrive package explicitly. This
+    # also makes the evaluator work from a native WSL copy without an editable
+    # install, while remaining harmless in the main checkout.
+    pythonpath = [
+        str(project_root),
+        str(project_root / "metadrive"),
+    ]
+    existing_pythonpath = process_env.get("PYTHONPATH")
+    if existing_pythonpath:
+        pythonpath.append(existing_pythonpath)
+    process_env["PYTHONPATH"] = os.pathsep.join(pythonpath)
+
+    print("\nRunning held-out evaluation...")
+    print(" ".join(command))
+    subprocess.run(
+        command,
+        check=True,
+        cwd=str(project_root),
+        env=process_env,
+    )
+
+    summary_path = output_dir / "evaluation_summary.json"
+    if not summary_path.exists():
+        raise FileNotFoundError(summary_path)
+    return json.loads(summary_path.read_text(encoding="utf-8"))
+
+
+def train(config: Optional[TrainingConfig] = None):
+    if config is None:
+        config = TrainingConfig()
 
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is not available.")
@@ -35,14 +126,21 @@ def train():
     final_normalization_path = (
         config.checkpoint_dir / "final_vecnormalize.pkl"
     )
+    latest_model_path = config.checkpoint_dir / "latest_model.zip"
+    latest_normalization_path = (
+        config.checkpoint_dir / "latest_vecnormalize.pkl"
+    )
+    best_dir = config.checkpoint_dir / "best"
+    best_model_path = best_dir / "best_model.zip"
+    best_normalization_path = best_dir / "best_vecnormalize.pkl"
+    best_dir.mkdir(parents=True, exist_ok=True)
 
-    print("\nInitializing environment...")
-
-    initial_env = create_training_env(config)
-
-    env = initial_env
+    env = None
+    best_mean_reward = float("-inf")
 
     try:
+        print("\nInitializing environment...")
+
         if config.resume_training:
             print("\nResume Training Mode")
 
@@ -52,13 +150,7 @@ def train():
             if not final_normalization_path.exists():
                 raise FileNotFoundError(final_normalization_path)
 
-            # Restore previous observation normalization statistics.
-            env = VecNormalize.load(
-                str(final_normalization_path),
-                initial_env.venv,
-            )
-
-            env.training = True
+            env = _load_normalized_env(config, final_normalization_path)
 
             # Restore PPO weights and optimizer state.
             model = PPO.load(
@@ -72,6 +164,8 @@ def train():
 
         else:
             print("\nNew Training Mode")
+
+            env = create_training_env(config)
 
             policy_kwargs = {
                 "features_extractor_class": DriveMindFeatureExtractor,
@@ -130,26 +224,140 @@ def train():
 
         print("\nStarting training...")
         print("Additional timesteps:", config.total_timesteps)
-
-        model.learn(
-            total_timesteps=config.total_timesteps,
-            callback=checkpoint_callback,
-            tb_log_name=config.experiment_name,
-            reset_num_timesteps=not config.resume_training,
+        print(
+            "Checkpoint frequency:", config.checkpoint_frequency,
+            "env steps"
         )
+        if config.eval_enabled:
+            print(
+                "Evaluation frequency:", config.eval_frequency,
+                "env steps | held-out seed start:", config.eval_start_seed,
+                "| episodes:", config.n_eval_episodes,
+            )
+
+        target_timesteps = model.num_timesteps + config.total_timesteps
+        if config.eval_enabled and config.eval_frequency > 0:
+            chunk_timesteps = config.eval_frequency
+        else:
+            chunk_timesteps = max(config.total_timesteps, 1)
+
+        first_chunk = True
+
+        while model.num_timesteps < target_timesteps:
+            remaining = target_timesteps - model.num_timesteps
+            this_chunk = min(chunk_timesteps, remaining)
+
+            print(
+                f"\nTraining chunk: {this_chunk} steps "
+                f"(timestep {model.num_timesteps} -> "
+                f"{model.num_timesteps + this_chunk})"
+            )
+
+            model.learn(
+                total_timesteps=this_chunk,
+                callback=CallbackList([checkpoint_callback]),
+                tb_log_name=config.experiment_name,
+                reset_num_timesteps=(
+                    first_chunk and not config.resume_training
+                ),
+            )
+            first_chunk = False
+
+            model.save(str(latest_model_path))
+            env.save(str(latest_normalization_path))
+
+            if not config.eval_enabled:
+                if model.num_timesteps >= target_timesteps:
+                    break
+                continue
+
+            # Stop every training renderer before starting evaluation.
+            print("\nClosing training environment before evaluation...")
+            env.close()
+            env = None
+
+            evaluation_dir = (
+                config.log_dir
+                / "eval"
+                / f"step_{model.num_timesteps}"
+            )
+            summary = _run_heldout_evaluation(
+                config,
+                model_path=latest_model_path,
+                vecnormalize_path=latest_normalization_path,
+                output_dir=evaluation_dir,
+            )
+
+            metrics = summary["metrics"]
+            mean_reward = float(metrics["episode_reward"]["mean"])
+            mean_length = float(metrics["episode_length"]["mean"])
+
+            print(
+                f"Eval reward: {mean_reward:.2f} | "
+                f"episode length: {mean_length:.1f}"
+            )
+
+            model.logger.record("eval/mean_reward", mean_reward)
+            model.logger.record("eval/mean_ep_length", mean_length)
+            model.logger.record("eval/timesteps", model.num_timesteps)
+            model.logger.dump(model.num_timesteps)
+
+            if mean_reward > best_mean_reward:
+                best_mean_reward = mean_reward
+                shutil.copy2(latest_model_path, best_model_path)
+                shutil.copy2(
+                    latest_normalization_path,
+                    best_normalization_path,
+                )
+                (best_dir / "best_eval_summary.json").write_text(
+                    json.dumps(summary, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8",
+                )
+                print("New best model saved:", best_dir)
+
+            if model.num_timesteps >= target_timesteps:
+                break
+
+            print("\nReopening training environment...")
+            env = _load_normalized_env(config, latest_normalization_path)
+            model.set_env(env)
+
+        if not latest_model_path.exists():
+            raise FileNotFoundError(latest_model_path)
+        if not latest_normalization_path.exists():
+            raise FileNotFoundError(latest_normalization_path)
+
+        shutil.copy2(latest_model_path, final_model_path)
+        shutil.copy2(latest_normalization_path, final_normalization_path)
 
         print("\nTraining completed!")
-
-        model.save(str(final_model_path))
-        env.save(str(final_normalization_path))
-
         print("\nFinal model saved:", final_model_path)
         print("Normalization saved:", final_normalization_path)
+
+        if best_mean_reward != float("-inf"):
+            print(f"Best evaluation reward: {best_mean_reward:.2f}")
+
+        if config.export_bundle:
+            bundle_dir = export_bundle(
+                config,
+                model_path=final_model_path,
+                vecnormalize_path=final_normalization_path,
+                metadata={
+                    "total_timesteps": model.num_timesteps,
+                    "best_eval_reward": (
+                        best_mean_reward
+                        if best_mean_reward != float("-inf")
+                        else None
+                    ),
+                },
+            )
+            print("Bundle exported:", bundle_dir)
 
         print("Total trained timesteps:", model.num_timesteps)
 
     finally:
-        env.close()
+        if env is not None:
+            env.close()
 
         if torch.cuda.is_available():
             torch.cuda.synchronize()

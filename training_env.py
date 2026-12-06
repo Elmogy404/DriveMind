@@ -32,7 +32,13 @@ def make_env(config=None):
     return _init
 
 
-def create_training_env(config=None):
+def create_training_venv(config=None):
+    """Create the raw vectorized training env without VecNormalize.
+
+    Keeping the raw env separate lets the chunked trainer stop all MetaDrive
+    renderers before evaluation, then reopen a fresh vector env and restore the
+    saved observation normalization statistics.
+    """
     if config is None:
         config = TrainingConfig()
 
@@ -42,11 +48,18 @@ def create_training_env(config=None):
     ]
 
     if config.num_envs == 1:
-        vec_env = DummyVecEnv(env_fns)
-    else:
-        # One MetaDrive instance per worker process. "spawn" matches the
-        # benchmark configuration that is known to work on WSL2.
-        vec_env = SubprocVecEnv(env_fns, start_method="spawn")
+        return DummyVecEnv(env_fns)
+
+    # One MetaDrive instance per worker process. "spawn" matches the
+    # benchmark configuration that is known to work on WSL2.
+    return SubprocVecEnv(env_fns, start_method="spawn")
+
+
+def create_training_env(config=None):
+    if config is None:
+        config = TrainingConfig()
+
+    vec_env = create_training_venv(config)
 
     env = VecNormalize(
         vec_env,

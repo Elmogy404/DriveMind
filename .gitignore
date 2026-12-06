@@ -22,6 +22,7 @@ checkpoints/
 # Training outputs
 results/
 runs/
+bundles/
 logs/
 tensorboard/
 checkpoints/
