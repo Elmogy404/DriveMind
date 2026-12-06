@@ -44,6 +44,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 from environments import DriveMindEnv
 from training.config import TrainingConfig
 from training_env import make_env
+from vision.contract import PPO_IMAGE_SHAPE
 
 DEFAULT_MODEL = (
     PROJECT_ROOT
@@ -257,8 +258,11 @@ def validate_observation(env: DriveMindEnv, obs: Mapping[str, Any]) -> None:
 
     if not isinstance(image, np.ndarray):
         raise TypeError("Observation 'image' must be a NumPy array.")
-    if image.shape != (84, 84, 3, 3):
-        raise ValueError(f"Unexpected image shape: {image.shape}.")
+    if image.shape != PPO_IMAGE_SHAPE:
+        raise ValueError(
+            f"Unexpected image shape: {image.shape}. "
+            f"The PPO pipeline is locked to {PPO_IMAGE_SHAPE}."
+        )
     if image.dtype != np.uint8:
         raise ValueError(f"Unexpected image dtype: {image.dtype}.")
     if int(image.min()) < 0 or int(image.max()) > 255:
@@ -843,7 +847,7 @@ def build_summary(
             "scenario_mapping": "metadrive_seed = start_seed + scenario_index",
             "max_steps": args.max_steps,
             "observation_contract": {
-                "image": "(84, 84, 3, 3) uint8 [0, 255]",
+                "image": f"{PPO_IMAGE_SHAPE} uint8 [0, 255]",
                 "telemetry": "(6,) float32",
             },
             "action_contract": "(2,) float32 in [-1, 1]",

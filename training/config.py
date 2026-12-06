@@ -10,7 +10,9 @@ class TrainingConfig:
 
     # Environment
     resume_training: bool = False
-    num_envs: int = 1
+    # 2 workers is the known-stable SubprocVecEnv configuration on the WSL2
+    # machine. Raise it only after benchmarking memory on the target machine.
+    num_envs: int = 2
     start_seed: int = 4101
     num_scenarios: int = 20
 

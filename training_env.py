@@ -1,7 +1,8 @@
-from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
+from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
 
 from environments import DriveMindEnv
 from training.config import TrainingConfig
+from vision.contract import PPO_IMAGE_SHAPE
 
 
 def make_env(config=None):
@@ -9,10 +10,22 @@ def make_env(config=None):
         config = TrainingConfig()
 
     def _init():
-        return DriveMindEnv({
+        env = DriveMindEnv({
             "num_scenarios": config.num_scenarios,
             "start_seed": config.start_seed,
         })
+
+        image_shape = tuple(env.observation_space["image"].shape)
+        if image_shape != PPO_IMAGE_SHAPE:
+            env.close()
+            raise ValueError(
+                f"PPO training is locked to image shape {PPO_IMAGE_SHAPE}, "
+                f"but the environment produced {image_shape}. Change "
+                "vision.contract.PPO_IMAGE_SHAPE only together with the CNN "
+                "and retrain the model."
+            )
+
+        return env
 
     return _init
 
@@ -21,10 +34,17 @@ def create_training_env(config=None):
     if config is None:
         config = TrainingConfig()
 
-    vec_env = DummyVecEnv([
+    env_fns = [
         make_env(config)
         for _ in range(config.num_envs)
-    ])
+    ]
+
+    if config.num_envs == 1:
+        vec_env = DummyVecEnv(env_fns)
+    else:
+        # One MetaDrive instance per worker process. "spawn" matches the
+        # benchmark configuration that is known to work on WSL2.
+        vec_env = SubprocVecEnv(env_fns, start_method="spawn")
 
     env = VecNormalize(
         vec_env,
