@@ -13,6 +13,8 @@ def make_env(config=None):
         env = DriveMindEnv({
             "num_scenarios": config.num_scenarios,
             "start_seed": config.start_seed,
+            "store_map": config.store_map,
+            "map_region_size": config.map_region_size,
         })
 
         image_shape = tuple(env.observation_space["image"].shape)
@@ -71,10 +73,10 @@ if __name__ == "__main__":
         print("Starting telemetry normalization test...")
 
         for step in range(100):
-            action = np.array(
-                [env.action_space.sample()],
-                dtype=np.float32
-            )
+            action = np.stack([
+                env.action_space.sample()
+                for _ in range(config.num_envs)
+            ])
 
             obs, rewards, dones, infos = env.step(action)
 

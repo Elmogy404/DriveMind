@@ -14,7 +14,17 @@ class TrainingConfig:
     # machine. Raise it only after benchmarking memory on the target machine.
     num_envs: int = 2
     start_seed: int = 4101
-    num_scenarios: int = 20
+    # Training pool: seeds 4101..14100. Scenario order is random per reset, so
+    # the model sees a broad, changing set of maps instead of 20 fixed ones.
+    num_scenarios: int = 10_000
+    # Do not cache generated maps. With a large seed pool, caching would retain
+    # every map visited and grow RAM without bound. Disabling it costs some
+    # reset time but keeps memory flat.
+    store_map: bool = False
+    # MetaDrive map footprint. 2048 is the wrapper default, but it is memory
+    # heavy with multiple workers. 1024 is tested on the 6-8 GB WSL instance;
+    # 512 is the safest option.
+    map_region_size: int = 1024
 
 
     # PPO

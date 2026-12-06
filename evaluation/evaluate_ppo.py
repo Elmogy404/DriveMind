@@ -96,16 +96,16 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--episodes",
         type=int,
-        default=10,
-        help="Number of evaluation episodes (default: 10).",
+        default=100,
+        help="Number of evaluation episodes (default: 100).",
     )
     parser.add_argument(
         "--start-seed",
         type=int,
-        default=5001,
+        default=100_000,
         help=(
             "Start of the held-out evaluation seed range.  Episode i uses "
-            "start_seed + i as its MetaDrive scenario seed (default: 5001)."
+            "start_seed + i as its MetaDrive scenario seed (default: 100000)."
         ),
     )
     parser.add_argument(
