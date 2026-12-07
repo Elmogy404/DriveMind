@@ -103,22 +103,26 @@ def train(config: Optional[TrainingConfig] = None):
     if config is None:
         config = TrainingConfig()
 
-    if not torch.cuda.is_available():
-        raise RuntimeError("CUDA is not available.")
-
-    device = "cuda"
-
-    gpu_name = torch.cuda.get_device_name(0)
-    gpu_properties = torch.cuda.get_device_properties(0)
-    total_vram = gpu_properties.total_memory / (1024 ** 3)
+    cuda_available = torch.cuda.is_available()
+    device = "cuda" if cuda_available else "cpu"
 
     print("=" * 50)
     print("DriveMind PPO Training")
     print("=" * 50)
 
-    print(f"\nGPU: {gpu_name}")
-    print(f"Total VRAM: {total_vram:.2f} GB")
-    print(f"PyTorch CUDA: {torch.version.cuda}")
+    if cuda_available:
+        gpu_name = torch.cuda.get_device_name(0)
+        gpu_properties = torch.cuda.get_device_properties(0)
+        total_vram = gpu_properties.total_memory / (1024 ** 3)
+
+        print(f"\nGPU: {gpu_name}")
+        print(f"Total VRAM: {total_vram:.2f} GB")
+        print(f"PyTorch CUDA: {torch.version.cuda}")
+    else:
+        print(
+            "\nCUDA is not available. Falling back to CPU training; "
+            "the environment workers remain unchanged."
+        )
 
     config.create_directories()
 
@@ -206,7 +210,7 @@ def train(config: Optional[TrainingConfig] = None):
         print("\nPPO initialized.")
         print("Model device:", model.device)
 
-        if model.device.type != "cuda":
+        if cuda_available and model.device.type != "cuda":
             raise RuntimeError(
                 f"Expected CUDA, got {model.device}"
             )
