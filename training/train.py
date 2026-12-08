@@ -11,6 +11,7 @@ import torch
 
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import CallbackList, CheckpointCallback
+from stable_baselines3.common.utils import FloatSchedule
 from stable_baselines3.common.vec_env import VecNormalize
 
 from training.checkpoint import export_bundle
@@ -244,7 +245,7 @@ def train(config: Optional[TrainingConfig] = None):
             model._setup_lr_schedule()
             model.n_epochs = config.n_epochs
             model.ent_coef = config.ent_coef
-            model.clip_range = config.clip_range
+            model.clip_range = FloatSchedule(config.clip_range)
             model.gamma = config.gamma
             model.gae_lambda = config.gae_lambda
             model.vf_coef = config.vf_coef
@@ -257,7 +258,7 @@ def train(config: Optional[TrainingConfig] = None):
                 f"learning_rate={model.learning_rate}, "
                 f"n_epochs={model.n_epochs}, "
                 f"ent_coef={model.ent_coef}, "
-                f"clip_range={model.clip_range}"
+                f"clip_range={config.clip_range}"
             )
 
         else:
