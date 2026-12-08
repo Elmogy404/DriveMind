@@ -16,7 +16,9 @@ def make_env(config=None):
             "store_map": config.store_map,
             "map_region_size": config.map_region_size,
             "horizon": config.horizon,
-        })
+        }, idle_penalty=config.idle_penalty,
+           idle_speed_threshold=config.idle_speed_threshold,
+           route_progress_reward=config.route_progress_reward)
 
         image_shape = tuple(env.observation_space["image"].shape)
         if image_shape != PPO_IMAGE_SHAPE:

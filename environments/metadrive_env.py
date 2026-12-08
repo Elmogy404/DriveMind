@@ -21,6 +21,7 @@ Stepping after an episode ended (without reset) raises RuntimeError.
 from __future__ import annotations
 
 import copy
+import math
 import numbers
 import warnings
 from typing import Any, Mapping, Optional
@@ -57,7 +58,7 @@ def _default_metadrive_config() -> dict:
         # more, the out-of-road penalty is gentler, and finishing is rewarded
         # more strongly. Lane keeping is enabled so progress is only fully
         # rewarded while the car stays near the lane center.
-        "success_reward": 20.0,
+        "success_reward": 50.0,
         "out_of_road_penalty": 2.0,
         "crash_vehicle_penalty": 5.0,
         "crash_object_penalty": 5.0,
@@ -321,11 +322,24 @@ class DriveMindEnv(gym.Env):
         config: Optional[Mapping[str, Any]] = None,
         *,
         scenario_index: Optional[int] = None,
+        idle_penalty: float = 0.0,
+        idle_speed_threshold: float = 1.0,
+        route_progress_reward: float = 0.0,
     ) -> None:
         super().__init__()
         self._env = None
         self._config = _merge_config(config)
         _validate_config(self._config)
+        self._idle_penalty = self._nonnegative_float(
+            "idle_penalty", idle_penalty
+        )
+        self._idle_speed_threshold = self._nonnegative_float(
+            "idle_speed_threshold", idle_speed_threshold
+        )
+        self._route_progress_reward = self._nonnegative_float(
+            "route_progress_reward", route_progress_reward
+        )
+        self._last_route_completion: Optional[float] = None
         self._num_scenarios = _require_int(self._config, "num_scenarios", 1)
         self._start_seed = _require_int(self._config, "start_seed", 0)
         self._fixed_scenario_index = (
@@ -388,6 +402,7 @@ class DriveMindEnv(gym.Env):
         info = dict(info)
         info["drivemind_scenario_index"] = index
         info["drivemind_metadrive_seed"] = metadrive_seed
+        self._last_route_completion = self._route_completion(info)
         return obs, info
 
     def step(self, action):
@@ -409,6 +424,20 @@ class DriveMindEnv(gym.Env):
         vehicle = self._get_vehicle()
         obs = self._obs.step(raw_obs, vehicle, commanded_action=act)
 
+        reward = float(reward)
+        speed = float(vehicle.speed)
+        if self._idle_penalty > 0.0 and speed < self._idle_speed_threshold:
+            reward -= self._idle_penalty
+
+        if self._route_progress_reward > 0.0:
+            route_now = self._route_completion(info)
+            if route_now is not None:
+                if self._last_route_completion is not None:
+                    progress = route_now - self._last_route_completion
+                    if progress > 0.0:
+                        reward += self._route_progress_reward * progress
+                self._last_route_completion = route_now
+
         terminated, truncated = bool(terminated), bool(truncated)
         if terminated or truncated:
             self._needs_reset = True
@@ -420,6 +449,26 @@ class DriveMindEnv(gym.Env):
             env.close()
 
     # ------------------------------------------------------------------ internals
+    @staticmethod
+    def _nonnegative_float(name: str, value: Any) -> float:
+        try:
+            number = float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{name} must be a finite number, got {value!r}") from exc
+        if not math.isfinite(number) or number < 0.0:
+            raise ValueError(f"{name} must be finite and >= 0, got {value!r}")
+        return number
+
+    @staticmethod
+    def _route_completion(info: Mapping[str, Any]) -> Optional[float]:
+        try:
+            value = float(info.get("route_completion"))
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(value):
+            return None
+        return value
+
     def _check_scenario_index(self, value: Any) -> int:
         if isinstance(value, bool) or not isinstance(value, numbers.Integral):
             raise ValueError(f"scenario_index must be an integer, got {value!r}")

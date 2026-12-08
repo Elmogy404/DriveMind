@@ -28,7 +28,16 @@ class TrainingConfig:
     map_region_size: int = 1024
     # Maximum agent decisions per episode. A 1000-step horizon is 100 seconds
     # at the 0.1 s decision interval, which can be too short for longer routes.
-    horizon: int = 1000
+    # Longer episodes give the policy a chance to finish instead of timing out.
+    horizon: int = 1500
+    # Small per-step penalty for a nearly stationary car. Without it, standing
+    # still can be a local optimum because it avoids terminal risk.
+    idle_penalty: float = 0.05
+    idle_speed_threshold: float = 1.0
+    # Per-unit bonus for positive route-completion progress. This is much
+    # smaller per step than the driving reward, but it rewards taking the
+    # correct branch at intersections rather than merely moving forward.
+    route_progress_reward: float = 100.0
 
 
     # PPO. The smaller learning rate and epoch count are deliberate: the
@@ -42,7 +51,7 @@ class TrainingConfig:
     gamma: float = 0.99
     gae_lambda: float = 0.95
     clip_range: float = 0.2
-    ent_coef: float = 0.01
+    ent_coef: float = 0.02
     vf_coef: float = 0.5
     max_grad_norm: float = 0.5
 
@@ -64,7 +73,7 @@ class TrainingConfig:
     checkpoint_frequency: int = 50_000
     eval_enabled: bool = True
     eval_frequency: int = 50_000
-    n_eval_episodes: int = 5
+    n_eval_episodes: int = 10
     eval_start_seed: int = 100_000
     # Evaluate on the same map size as training. The eval worker is created
     # only for the duration of an evaluation, so the memory cost is transient.
