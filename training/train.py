@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -27,6 +28,28 @@ def _load_normalized_env(
     env = VecNormalize.load(str(vecnormalize_path), raw_env)
     env.training = True
     return env
+
+
+def _load_best_eval_summary(summary_path: Path) -> Optional[dict]:
+    """Load a previous best-evaluation summary, if it is usable."""
+    if not summary_path.exists():
+        return None
+    try:
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        metrics = summary["metrics"]
+        success_rate = float(metrics.get("success_rate") or 0.0)
+        route_completion = float(
+            metrics.get("route_completion", {}).get("mean") or 0.0
+        )
+        mean_reward = float(metrics["episode_reward"]["mean"])
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return None
+    if not all(
+        math.isfinite(value)
+        for value in (success_rate, route_completion, mean_reward)
+    ):
+        return None
+    return summary
 
 
 def _run_heldout_evaluation(
@@ -150,6 +173,46 @@ def train(config: Optional[TrainingConfig] = None):
     best_success_rate = None
     best_route_completion = None
     best_mean_reward = float("-inf")
+
+    # A resumed run (or a run started from an existing best checkpoint) must
+    # inherit the previous best score. Otherwise its first, possibly worse,
+    # evaluation would overwrite a better checkpoint that was copied in.
+    previous_best_summary = None
+    if (
+        best_model_path.exists()
+        and best_normalization_path.exists()
+        and (best_dir / "best_eval_summary.json").exists()
+    ):
+        previous_best_summary = _load_best_eval_summary(
+            best_dir / "best_eval_summary.json"
+        )
+        if previous_best_summary is not None:
+            previous_metrics = previous_best_summary["metrics"]
+            best_success_rate = float(
+                previous_metrics.get("success_rate") or 0.0
+            )
+            best_route_completion = float(
+                previous_metrics.get("route_completion", {}).get("mean") or 0.0
+            )
+            best_mean_reward = float(
+                previous_metrics["episode_reward"]["mean"]
+            )
+            best_score = (
+                best_success_rate,
+                best_route_completion,
+                best_mean_reward,
+            )
+            print(
+                "Loaded previous best score: "
+                f"success={best_success_rate:.1%}, "
+                f"route={best_route_completion:.1%}, "
+                f"reward={best_mean_reward:.2f}"
+            )
+        else:
+            print(
+                "Warning: ignored an unreadable previous best summary at "
+                f"{best_dir / 'best_eval_summary.json'}"
+            )
 
     try:
         print("\nInitializing environment...")
