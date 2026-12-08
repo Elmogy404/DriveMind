@@ -325,6 +325,10 @@ class DriveMindEnv(gym.Env):
         idle_penalty: float = 0.0,
         idle_speed_threshold: float = 1.0,
         route_progress_reward: float = 0.0,
+        speed_min_kmh: float = 0.0,
+        speed_target_kmh: float = 0.0,
+        speed_target_reward: float = 0.0,
+        speed_min_penalty: float = 0.0,
     ) -> None:
         super().__init__()
         self._env = None
@@ -339,6 +343,23 @@ class DriveMindEnv(gym.Env):
         self._route_progress_reward = self._nonnegative_float(
             "route_progress_reward", route_progress_reward
         )
+        self._speed_min_kmh = self._nonnegative_float(
+            "speed_min_kmh", speed_min_kmh
+        )
+        self._speed_target_kmh = self._nonnegative_float(
+            "speed_target_kmh", speed_target_kmh
+        )
+        self._speed_target_reward = self._nonnegative_float(
+            "speed_target_reward", speed_target_reward
+        )
+        self._speed_min_penalty = self._nonnegative_float(
+            "speed_min_penalty", speed_min_penalty
+        )
+        if self._speed_target_kmh and self._speed_target_kmh < self._speed_min_kmh:
+            raise ValueError(
+                "speed_target_kmh must be >= speed_min_kmh, got "
+                f"{self._speed_target_kmh} < {self._speed_min_kmh}"
+            )
         self._last_route_completion: Optional[float] = None
         self._num_scenarios = _require_int(self._config, "num_scenarios", 1)
         self._start_seed = _require_int(self._config, "start_seed", 0)
@@ -426,8 +447,22 @@ class DriveMindEnv(gym.Env):
 
         reward = float(reward)
         speed = float(vehicle.speed)
+        speed_kmh = speed * 3.6
         if self._idle_penalty > 0.0 and speed < self._idle_speed_threshold:
             reward -= self._idle_penalty
+
+        # One-sided speed target: penalize slow driving, reward approaching the
+        # target, and deliberately do not penalize speeds above the target.
+        if self._speed_min_penalty > 0.0 and speed_kmh < self._speed_min_kmh:
+            reward -= self._speed_min_penalty
+        elif self._speed_target_reward > 0.0 and speed_kmh < self._speed_target_kmh:
+            span = self._speed_target_kmh - self._speed_min_kmh
+            if span > 0.0:
+                fraction = max(
+                    0.0,
+                    min(1.0, (speed_kmh - self._speed_min_kmh) / span),
+                )
+                reward += self._speed_target_reward * fraction
 
         if self._route_progress_reward > 0.0:
             route_now = self._route_completion(info)

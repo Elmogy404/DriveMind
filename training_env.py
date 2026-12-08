@@ -18,7 +18,11 @@ def make_env(config=None):
             "horizon": config.horizon,
         }, idle_penalty=config.idle_penalty,
            idle_speed_threshold=config.idle_speed_threshold,
-           route_progress_reward=config.route_progress_reward)
+           route_progress_reward=config.route_progress_reward,
+           speed_min_kmh=config.speed_min_kmh,
+           speed_target_kmh=config.speed_target_kmh,
+           speed_target_reward=config.speed_target_reward,
+           speed_min_penalty=config.speed_min_penalty)
 
         image_shape = tuple(env.observation_space["image"].shape)
         if image_shape != PPO_IMAGE_SHAPE:

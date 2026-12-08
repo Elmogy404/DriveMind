@@ -38,6 +38,14 @@ class TrainingConfig:
     # smaller per step than the driving reward, but it rewards taking the
     # correct branch at intersections rather than merely moving forward.
     route_progress_reward: float = 100.0
+    # One-sided speed shaping. Speeds below the minimum get a small penalty;
+    # speeds between the minimum and target earn a bonus that peaks at the
+    # target. There is intentionally no penalty above the target, so faster
+    # driving is not suppressed.
+    speed_min_kmh: float = 15.0
+    speed_target_kmh: float = 35.0
+    speed_target_reward: float = 0.2
+    speed_min_penalty: float = 0.05
 
 
     # PPO. The smaller learning rate and epoch count are deliberate: the
