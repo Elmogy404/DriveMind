@@ -28,12 +28,14 @@ class TrainingConfig:
     map_region_size: int = 1024
 
 
-    # PPO
+    # PPO. The smaller learning rate and epoch count are deliberate: the
+    # first long run improved through ~50k steps and then collapsed into a
+    # near-stationary policy, so the resumed run updates more conservatively.
     total_timesteps: int = 200_000
-    learning_rate: float = 3e-4
+    learning_rate: float = 1e-4
     n_steps: int = 512
     batch_size: int = 64
-    n_epochs: int = 10
+    n_epochs: int = 5
     gamma: float = 0.99
     gae_lambda: float = 0.95
     clip_range: float = 0.2

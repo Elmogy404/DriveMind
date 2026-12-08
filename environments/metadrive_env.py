@@ -50,15 +50,21 @@ def _default_metadrive_config() -> dict:
         "sensors": {"rgb_camera": (RGBCamera, 84, 84)},
         "vehicle_config": {"image_source": "rgb_camera"},
         "show_interface": False,
-        # Reward configuration (MetaDrive 0.4.3 defaults)
-        "success_reward": 10.0,
-        "out_of_road_penalty": 5.0,
+        # Reward configuration. These differ from the MetaDrive defaults on
+        # purpose: the default balance let PPO collapse to standing still,
+        # because a stationary car earns zero instead of risking the -5
+        # out-of-road terminal penalty. Progress and speed are therefore worth
+        # more, the out-of-road penalty is gentler, and finishing is rewarded
+        # more strongly. Lane keeping is enabled so progress is only fully
+        # rewarded while the car stays near the lane center.
+        "success_reward": 20.0,
+        "out_of_road_penalty": 2.0,
         "crash_vehicle_penalty": 5.0,
         "crash_object_penalty": 5.0,
         "crash_sidewalk_penalty": 0.0,
-        "driving_reward": 1.0,
-        "speed_reward": 0.1,
-        "use_lateral_reward": False,
+        "driving_reward": 2.0,
+        "speed_reward": 0.2,
+        "use_lateral_reward": True,
         # Termination configuration (MetaDrive 0.4.3 defaults)
         "horizon": 1000,
         "truncate_as_terminate": False,
