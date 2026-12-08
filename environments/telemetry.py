@@ -2,24 +2,30 @@
 
 The policy receives exactly six telemetry values, always in this order:
 
-    index  name                          source                         unit
-    -----  ----------------------------  -----------------------------  -----------
-    0      speed_mps                     vehicle.speed                  m/s
-    1      steering                      vehicle.steering               normalized
-    2      yaw_rate_radps                wrapped d(heading_theta) / dt  rad/s
-    3      prev_steering_action          latest applied action[0]       normalized
-    4      prev_throttle_brake_action    latest applied action[1]       normalized
-    5      acceleration_mps2             d(speed) / dt                  m/s^2
+    index  name                  source                              unit
+    -----  --------------------  ----------------------------------  -----------
+    0      speed_mps             vehicle.speed                       m/s
+    1      steering              vehicle.steering                    normalized
+    2      yaw_rate_radps        wrapped d(heading_theta) / dt       rad/s
+    3      nav_checkpoint_x      next route checkpoint, forward      clipped / 50 m
+    4      nav_checkpoint_y      next route checkpoint, lateral      clipped / 50 m
+    5      acceleration_mps2     d(speed) / dt                       m/s^2
 
-Nothing here reads road, lane, border, or navigation information.
-Physical values are never clipped or normalized; invalid (NaN/inf/missing)
-measurements raise ``TelemetryError`` instead of being silently repaired.
+The navigation vector points at the next route checkpoint in the vehicle's
+local frame. It is what tells the policy whether the route turns left or right
+at a fork; the camera alone cannot distinguish a wrong branch from the correct
+one. Positive lateral values are left, negative values are right, matching
+MetaDrive's local-coordinate convention. The vector is divided by 50 m and
+clipped to [-1, 1] so it stays in a bounded range.
+
+Physical values are never silently repaired; invalid (NaN/inf/missing)
+measurements raise ``TelemetryError`` instead of being guessed.
 """
 
 from __future__ import annotations
 
 import math
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 
@@ -27,11 +33,15 @@ TELEMETRY_FEATURE_NAMES: tuple[str, ...] = (
     "speed_mps",
     "steering",
     "yaw_rate_radps",
-    "prev_steering_action",
-    "prev_throttle_brake_action",
+    "nav_checkpoint_x",
+    "nav_checkpoint_y",
     "acceleration_mps2",
 )
 TELEMETRY_DIM: int = len(TELEMETRY_FEATURE_NAMES)
+
+# Scale for the local checkpoint vector. Long checkpoint distances saturate at
+# 50 m; the sign and relative bearing remain useful.
+_NAV_CHECKPOINT_SCALE_M = 50.0
 
 # MetaDrive 0.4.3 defaults, used ONLY if the active config lacks the keys.
 _DEFAULT_PHYSICS_WORLD_STEP_SIZE = 0.02
@@ -102,26 +112,51 @@ def _read_scalar(vehicle: Any, name: str) -> float:
     return value
 
 
-def _as_action(raw: Any) -> Optional[np.ndarray]:
-    """Return the first two entries of raw as float64, or None if unusable."""
-    if raw is None:
-        return None
+def _read_navigation_checkpoint(vehicle: Any) -> tuple[float, float]:
+    """Return the next route checkpoint in the vehicle frame, scaled/clipped.
+
+    The second checkpoint is the end of the *next* reference lane. At a fork
+    that point is on the chosen branch, so its lateral coordinate tells the
+    policy which way the route turns. On the final road it collapses to the end
+    of the current lane, which is the destination approach.
+    """
+    navigation = getattr(vehicle, "navigation", None)
+    if navigation is None:
+        raise TelemetryError("Vehicle has no navigation module")
+
     try:
-        arr = np.asarray(raw, dtype=np.float64).reshape(-1)
-    except (TypeError, ValueError):
-        return None
-    if arr.size < 2 or not np.all(np.isfinite(arr[:2])):
-        return None
-    return arr[:2]
+        _checkpoint1, checkpoint2 = navigation.get_checkpoints()
+        checkpoint = np.asarray(checkpoint2, dtype=np.float64).reshape(-1)
+        position = np.asarray(vehicle.position, dtype=np.float64).reshape(-1)
+        delta = checkpoint[:2] - position[:2]
+        local = np.asarray(
+            vehicle.convert_to_local_coordinates(delta, 0.0),
+            dtype=np.float64,
+        ).reshape(-1)
+        forward = float(local[0])
+        lateral = float(local[1])
+    except (AttributeError, IndexError, TypeError, ValueError) as exc:
+        raise TelemetryError(
+            f"Could not read the navigation checkpoint: {exc}"
+        ) from exc
+
+    if not (math.isfinite(forward) and math.isfinite(lateral)):
+        raise TelemetryError(
+            f"Navigation checkpoint is not finite: forward={forward}, lateral={lateral}"
+        )
+    return (
+        float(np.clip(forward / _NAV_CHECKPOINT_SCALE_M, -1.0, 1.0)),
+        float(np.clip(lateral / _NAV_CHECKPOINT_SCALE_M, -1.0, 1.0)),
+    )
 
 
 class TelemetryExtractor:
-    """Keeps previous measurements and produces the 6-value telemetry vector.
+    """Produces the 6-value telemetry vector for one MetaDrive vehicle.
 
     Usage:
         extractor = TelemetryExtractor(dt)
         t0 = extractor.reset(vehicle)                  # after env reset
-        t1 = extractor.update(vehicle, action)         # after every env step
+        t1 = extractor.update(vehicle)                 # after every env step
     """
 
     def __init__(self, dt: float) -> None:
@@ -132,62 +167,42 @@ class TelemetryExtractor:
         self._prev_speed = 0.0
         self._prev_heading = 0.0
         self._ready = False
-        #: Where the last "previous action" came from: "reset", "vehicle" or "command".
-        self.last_action_source = "reset"
 
     @property
     def dt(self) -> float:
         return self._dt
 
     def reset(self, vehicle: Any) -> np.ndarray:
-        """Start a new episode: previous = current, yaw rate/accel/actions = 0."""
+        """Start a new episode: previous = current, yaw rate/accel = 0."""
         speed = _read_scalar(vehicle, "speed")
         steering = _read_scalar(vehicle, "steering")
         heading = _read_scalar(vehicle, "heading_theta")
+        nav_x, nav_y = _read_navigation_checkpoint(vehicle)
         self._prev_speed = speed
         self._prev_heading = heading
         self._ready = True
-        self.last_action_source = "reset"
-        return self._pack(speed, steering, 0.0, 0.0, 0.0, 0.0)
+        return self._pack(speed, steering, 0.0, nav_x, nav_y, 0.0)
 
-    def update(self, vehicle: Any, commanded_action: Any = None) -> np.ndarray:
-        """Compute telemetry after an env step.
-
-        ``commanded_action`` is only a fallback for the previous-action features,
-        used when ``vehicle.current_action`` is missing or malformed.
-        """
+    def update(self, vehicle: Any) -> np.ndarray:
+        """Compute telemetry after an env step."""
         if not self._ready:
             raise RuntimeError("TelemetryExtractor.reset() must be called before update().")
 
         speed = _read_scalar(vehicle, "speed")
         steering = _read_scalar(vehicle, "steering")
         heading = _read_scalar(vehicle, "heading_theta")
+        nav_x, nav_y = _read_navigation_checkpoint(vehicle)
 
         delta_heading = (heading - self._prev_heading + math.pi) % (2.0 * math.pi) - math.pi
         yaw_rate = delta_heading / self._dt
         acceleration = (speed - self._prev_speed) / self._dt
 
-        prev_action, source = self._resolve_previous_action(vehicle, commanded_action)
-        packed = self._pack(speed, steering, yaw_rate, prev_action[0], prev_action[1], acceleration)
+        packed = self._pack(speed, steering, yaw_rate, nav_x, nav_y, acceleration)
 
         # Commit state only after everything succeeded.
         self._prev_speed = speed
         self._prev_heading = heading
-        self.last_action_source = source
         return packed
-
-    @staticmethod
-    def _resolve_previous_action(vehicle: Any, commanded_action: Any) -> tuple[np.ndarray, str]:
-        applied = _as_action(getattr(vehicle, "current_action", None))
-        if applied is not None:
-            return applied, "vehicle"
-        commanded = _as_action(commanded_action)
-        if commanded is not None:
-            return commanded, "command"
-        raise TelemetryError(
-            "Could not determine the previous action: vehicle.current_action is unusable "
-            "and no valid commanded action was provided."
-        )
 
     @staticmethod
     def _pack(*values: float) -> np.ndarray:

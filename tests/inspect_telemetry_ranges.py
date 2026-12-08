@@ -34,8 +34,8 @@ def inspect_telemetry():
             "Speed",
             "Steering",
             "Yaw Rate",
-            "Previous Steering",
-            "Previous Throttle/Brake",
+            "Nav Checkpoint X",
+            "Nav Checkpoint Y",
             "Acceleration"
         ]
 

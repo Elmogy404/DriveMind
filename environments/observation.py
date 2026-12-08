@@ -124,10 +124,11 @@ class ObservationBuilder:
         commanded_action: Any = None
     ) -> dict[str, np.ndarray]:
 
-        telemetry = self._telemetry.update(
-            vehicle,
-            commanded_action
-        )
+        # ``commanded_action`` is kept for API compatibility with the wrapper,
+        # but the current telemetry contract uses navigation information instead
+        # of previous-action features.
+        del commanded_action
+        telemetry = self._telemetry.update(vehicle)
 
         return self._compose(raw_obs, telemetry)
 
