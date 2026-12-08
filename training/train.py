@@ -235,8 +235,30 @@ def train(config: Optional[TrainingConfig] = None):
                 device=device,
             )
 
+            # PPO.load restores the hyperparameters that were saved with the
+            # checkpoint, silently ignoring changed TrainingConfig values. Apply
+            # the scheduler-independent settings explicitly for resumed runs.
+            # Do not change n_steps or batch_size here: the rollout buffer was
+            # built with the saved values before this point.
+            model.learning_rate = config.learning_rate
+            model._setup_lr_schedule()
+            model.n_epochs = config.n_epochs
+            model.ent_coef = config.ent_coef
+            model.clip_range = config.clip_range
+            model.gamma = config.gamma
+            model.gae_lambda = config.gae_lambda
+            model.vf_coef = config.vf_coef
+            model.max_grad_norm = config.max_grad_norm
+
             print("Previous checkpoint loaded.")
             print("Previous timesteps:", model.num_timesteps)
+            print(
+                "Applied resumed hyperparameters: "
+                f"learning_rate={model.learning_rate}, "
+                f"n_epochs={model.n_epochs}, "
+                f"ent_coef={model.ent_coef}, "
+                f"clip_range={model.clip_range}"
+            )
 
         else:
             print("\nNew Training Mode")
