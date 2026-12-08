@@ -26,6 +26,9 @@ class TrainingConfig:
     # heavy with multiple workers. 1024 is tested on the 6-8 GB WSL instance;
     # 512 is the safest option.
     map_region_size: int = 1024
+    # Maximum agent decisions per episode. A 1000-step horizon is 100 seconds
+    # at the 0.1 s decision interval, which can be too short for longer routes.
+    horizon: int = 1000
 
 
     # PPO. The smaller learning rate and epoch count are deliberate: the

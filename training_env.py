@@ -15,6 +15,7 @@ def make_env(config=None):
             "start_seed": config.start_seed,
             "store_map": config.store_map,
             "map_region_size": config.map_region_size,
+            "horizon": config.horizon,
         })
 
         image_shape = tuple(env.observation_space["image"].shape)

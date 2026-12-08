@@ -147,6 +147,15 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--horizon",
+        type=int,
+        default=1000,
+        help=(
+            "MetaDrive episode horizon in agent decisions. Use the same value "
+            "as training so success and timeout rates are comparable."
+        ),
+    )
+    parser.add_argument(
         "--output-dir",
         type=Path,
         default=DEFAULT_OUTPUT_DIR,
@@ -173,6 +182,8 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         parser.error("--train-num-scenarios must be >= 1")
     if args.max_steps < 0:
         parser.error("--max-steps must be >= 0")
+    if args.horizon < 1:
+        parser.error("--horizon must be >= 1")
     if args.render:
         parser.error(
             "--render is not supported by the current DriveMindEnv: "
@@ -536,6 +547,7 @@ def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
         num_envs=1,
         start_seed=args.start_seed,
         num_scenarios=args.episodes,
+        horizon=args.horizon,
     )
 
     venv: Optional[DummyVecEnv] = None
@@ -846,6 +858,7 @@ def build_summary(
             "seed_ranges_overlap": ranges_overlap(training_range, evaluation_range),
             "scenario_mapping": "metadrive_seed = start_seed + scenario_index",
             "max_steps": args.max_steps,
+            "horizon": args.horizon,
             "observation_contract": {
                 "image": f"{PPO_IMAGE_SHAPE} uint8 [0, 255]",
                 "telemetry": "(6,) float32",

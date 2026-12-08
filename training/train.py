@@ -61,6 +61,8 @@ def _run_heldout_evaluation(
         str(config.start_seed),
         "--train-num-scenarios",
         str(config.num_scenarios),
+        "--horizon",
+        str(config.horizon),
         "--output-dir",
         str(output_dir),
         # Inference is tiny compared with environment stepping. CPU avoids
