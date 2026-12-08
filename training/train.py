@@ -140,6 +140,13 @@ def train(config: Optional[TrainingConfig] = None):
     best_dir.mkdir(parents=True, exist_ok=True)
 
     env = None
+    # Checkpoints are selected for held-out success first, then route
+    # completion, then reward. This keeps the best artifact aligned with the
+    # actual goal instead of preferring a high-reward policy that never
+    # reaches the destination.
+    best_score = None
+    best_success_rate = None
+    best_route_completion = None
     best_mean_reward = float("-inf")
 
     try:
@@ -295,18 +302,30 @@ def train(config: Optional[TrainingConfig] = None):
             metrics = summary["metrics"]
             mean_reward = float(metrics["episode_reward"]["mean"])
             mean_length = float(metrics["episode_length"]["mean"])
+            success_rate = float(metrics.get("success_rate") or 0.0)
+            route_completion = float(
+                metrics.get("route_completion", {}).get("mean") or 0.0
+            )
+            score = (success_rate, route_completion, mean_reward)
 
             print(
                 f"Eval reward: {mean_reward:.2f} | "
-                f"episode length: {mean_length:.1f}"
+                f"episode length: {mean_length:.1f} | "
+                f"success rate: {success_rate:.1%} | "
+                f"route completion: {route_completion:.1%}"
             )
 
             model.logger.record("eval/mean_reward", mean_reward)
             model.logger.record("eval/mean_ep_length", mean_length)
+            model.logger.record("eval/success_rate", success_rate)
+            model.logger.record("eval/route_completion", route_completion)
             model.logger.record("eval/timesteps", model.num_timesteps)
             model.logger.dump(model.num_timesteps)
 
-            if mean_reward > best_mean_reward:
+            if best_score is None or score > best_score:
+                best_score = score
+                best_success_rate = success_rate
+                best_route_completion = route_completion
                 best_mean_reward = mean_reward
                 shutil.copy2(latest_model_path, best_model_path)
                 shutil.copy2(
@@ -317,7 +336,12 @@ def train(config: Optional[TrainingConfig] = None):
                     json.dumps(summary, indent=2, sort_keys=True) + "\n",
                     encoding="utf-8",
                 )
-                print("New best model saved:", best_dir)
+                print(
+                    "New best model saved:",
+                    best_dir,
+                    f"(success={success_rate:.1%}, "
+                    f"route={route_completion:.1%})",
+                )
 
             if model.num_timesteps >= target_timesteps:
                 break
@@ -331,15 +355,29 @@ def train(config: Optional[TrainingConfig] = None):
         if not latest_normalization_path.exists():
             raise FileNotFoundError(latest_normalization_path)
 
-        shutil.copy2(latest_model_path, final_model_path)
-        shutil.copy2(latest_normalization_path, final_normalization_path)
+        if best_score is not None:
+            # Publish the best held-out checkpoint as the final artifact.
+            # The latest policy can be worse after another PPO chunk, and a
+            # high success rate matters more than the raw last timestep.
+            shutil.copy2(best_model_path, final_model_path)
+            shutil.copy2(best_normalization_path, final_normalization_path)
+            final_source = "best held-out checkpoint"
+        else:
+            shutil.copy2(latest_model_path, final_model_path)
+            shutil.copy2(latest_normalization_path, final_normalization_path)
+            final_source = "latest checkpoint"
 
         print("\nTraining completed!")
-        print("\nFinal model saved:", final_model_path)
+        print(f"\nFinal model saved from {final_source}:", final_model_path)
         print("Normalization saved:", final_normalization_path)
 
-        if best_mean_reward != float("-inf"):
-            print(f"Best evaluation reward: {best_mean_reward:.2f}")
+        if best_score is not None:
+            print(
+                "Best held-out result: "
+                f"success={best_success_rate:.1%}, "
+                f"route={best_route_completion:.1%}, "
+                f"reward={best_mean_reward:.2f}"
+            )
 
         if config.export_bundle:
             bundle_dir = export_bundle(
@@ -350,9 +388,11 @@ def train(config: Optional[TrainingConfig] = None):
                     "total_timesteps": model.num_timesteps,
                     "best_eval_reward": (
                         best_mean_reward
-                        if best_mean_reward != float("-inf")
+                        if best_score is not None
                         else None
                     ),
+                    "best_eval_success_rate": best_success_rate,
+                    "best_eval_route_completion": best_route_completion,
                 },
             )
             print("Bundle exported:", bundle_dir)
