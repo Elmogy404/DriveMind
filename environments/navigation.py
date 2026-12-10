@@ -9,7 +9,9 @@ endpoints in the ego vehicle's local frame:
 The points are taken from the route selected by MetaDrive's navigation module,
 not from the nearest lane.  This matters at forks: the first two points are the
 ends of the current and next reference lanes, and the third is the end of the
-following route lane.
+following route lane.  Each point is the centre of the lane matching the ego
+vehicle's lane number (clamped per segment), rather than the centre of the
+whole road; this avoids steering an outer-lane vehicle across the road.
 
 The third point is not exposed directly by MetaDrive 0.4.3's public
 ``get_checkpoints()`` API, so it is reconstructed from the route node list.
@@ -84,13 +86,34 @@ def _route_index(navigation: Any, vehicle: Any) -> Optional[int]:
     return None
 
 
-def _lane_endpoint(navigation: Any, start: Any, end: Any) -> Optional[np.ndarray]:
-    """Return the centre of the first lane on the route segment start->end."""
+def _current_lane_number(vehicle: Any) -> int:
+    """Return the ego vehicle's lane number within its current road."""
+    lane_index = getattr(vehicle, "lane_index", None)
+    if isinstance(lane_index, (tuple, list)) and len(lane_index) >= 3:
+        try:
+            return max(0, int(lane_index[2]))
+        except (TypeError, ValueError):
+            pass
+    return 0
+
+
+def _lane_endpoint(
+    navigation: Any,
+    start: Any,
+    end: Any,
+    lane_number: int,
+) -> Optional[np.ndarray]:
+    """Return the centre of the selected lane on the route segment start->end.
+
+    The selected lane follows the ego vehicle's lane number, clamped to the
+    number of lanes available on each route segment.  Pointing at the road
+    centre instead (as MetaDrive's ``get_checkpoints`` does) makes a vehicle
+    starting in an outer lane steer across the road for no reason.
+    """
     try:
         lanes = navigation.map.road_network.graph[start][end]
-        lane = lanes[0]
-        later_middle = (float(len(lanes)) / 2.0 - 0.5) * float(lane.width)
-        point = lane.position(lane.length, later_middle)
+        lane = lanes[min(max(0, lane_number), len(lanes) - 1)]
+        point = lane.position(lane.length, 0.0)
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
         return None
     try:
@@ -160,6 +183,7 @@ class WaypointExtractor:
 
         points: list[np.ndarray] = []
         route_index = _route_index(navigation, vehicle)
+        lane_number = _current_lane_number(vehicle)
         if route_index is not None:
             try:
                 checkpoints = list(navigation.checkpoints)
@@ -172,6 +196,7 @@ class WaypointExtractor:
                     navigation,
                     checkpoints[route_index + offset],
                     checkpoints[route_index + offset + 1],
+                    lane_number,
                 )
                 if point is None:
                     break
