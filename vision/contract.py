@@ -12,3 +12,10 @@ PPO_IMAGE_SHAPE: tuple[int, int, int, int] = (84, 84, 3, 3)
 
 #: Fixed telemetry dimension for the current PPO baseline.
 PPO_TELEMETRY_DIM: int = 6
+
+#: Telemetry used by the navigation (v2) observation contract.
+PPO_TELEMETRY_DIM_V2: int = 4
+
+#: Local waypoint observation: (waypoints, [forward, lateral, valid]).
+PPO_NAVIGATION_SHAPE: tuple[int, int] = (3, 3)
+PPO_NAVIGATION_DIM: int = PPO_NAVIGATION_SHAPE[0] * PPO_NAVIGATION_SHAPE[1]

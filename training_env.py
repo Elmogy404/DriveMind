@@ -1,13 +1,52 @@
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
 
 from environments import DriveMindEnv
+from environments.reward import RewardV2Config
 from training.config import TrainingConfig
-from vision.contract import PPO_IMAGE_SHAPE
+from vision.contract import (
+    PPO_IMAGE_SHAPE,
+    PPO_NAVIGATION_SHAPE,
+    PPO_TELEMETRY_DIM,
+    PPO_TELEMETRY_DIM_V2,
+)
+
+
+def _reward_config(config: TrainingConfig) -> RewardV2Config:
+    return RewardV2Config(
+        target_speed_kmh=config.reward_target_speed_kmh,
+        min_speed_kmh=config.reward_min_speed_kmh,
+        safe_speed_kmh=config.reward_safe_speed_kmh,
+        progress_weight=config.reward_progress_weight,
+        time_penalty=config.reward_time_penalty,
+        lane_penalty=config.reward_lane_penalty,
+        low_speed_penalty=config.reward_low_speed_penalty,
+        overspeed_penalty=config.reward_overspeed_penalty,
+        steering_smoothness_penalty=config.reward_steering_smoothness_penalty,
+        steering_deadband=config.reward_steering_deadband,
+        success_bonus=config.reward_success_bonus,
+        out_of_road_penalty=config.reward_out_of_road_penalty,
+        crash_vehicle_penalty=config.reward_crash_vehicle_penalty,
+        crash_object_penalty=config.reward_crash_object_penalty,
+        crash_sidewalk_penalty=config.reward_crash_sidewalk_penalty,
+    )
 
 
 def make_env(config=None):
     if config is None:
         config = TrainingConfig()
+
+    if config.observation_version not in ("v1", "v2"):
+        raise ValueError(
+            "observation_version must be 'v1' or 'v2', got "
+            f"{config.observation_version!r}"
+        )
+    if config.reward_version not in ("legacy", "v2"):
+        raise ValueError(
+            "reward_version must be 'legacy' or 'v2', got "
+            f"{config.reward_version!r}"
+        )
+
+    navigation_observation = config.observation_version == "v2"
 
     def _init():
         env = DriveMindEnv({
@@ -22,7 +61,15 @@ def make_env(config=None):
            speed_min_kmh=config.speed_min_kmh,
            speed_target_kmh=config.speed_target_kmh,
            speed_target_reward=config.speed_target_reward,
-           speed_min_penalty=config.speed_min_penalty)
+           speed_min_penalty=config.speed_min_penalty,
+           reward_version=config.reward_version,
+           reward_config=(
+               _reward_config(config)
+               if config.reward_version == "v2"
+               else None
+           ),
+           navigation_observation=navigation_observation,
+           waypoint_scale_m=config.waypoint_scale_m)
 
         image_shape = tuple(env.observation_space["image"].shape)
         if image_shape != PPO_IMAGE_SHAPE:
@@ -33,6 +80,28 @@ def make_env(config=None):
                 "vision.contract.PPO_IMAGE_SHAPE only together with the CNN "
                 "and retrain the model."
             )
+
+        expected_telemetry = (
+            PPO_TELEMETRY_DIM_V2
+            if navigation_observation
+            else PPO_TELEMETRY_DIM
+        )
+        telemetry_shape = tuple(env.observation_space["telemetry"].shape)
+        if telemetry_shape != (expected_telemetry,):
+            env.close()
+            raise ValueError(
+                f"PPO training expected telemetry shape "
+                f"({expected_telemetry},), got {telemetry_shape}."
+            )
+
+        if navigation_observation:
+            nav_shape = tuple(env.observation_space["navigation"].shape)
+            if nav_shape != PPO_NAVIGATION_SHAPE:
+                env.close()
+                raise ValueError(
+                    f"PPO training expected navigation shape "
+                    f"{PPO_NAVIGATION_SHAPE}, got {nav_shape}."
+                )
 
         return env
 

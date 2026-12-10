@@ -1,6 +1,6 @@
 """Vehicle telemetry extraction for DriveMind.
 
-The policy receives exactly six telemetry values, always in this order:
+Legacy observation v1 receives six telemetry values in this order:
 
     index  name                  source                              unit
     -----  --------------------  ----------------------------------  -----------
@@ -10,6 +10,10 @@ The policy receives exactly six telemetry values, always in this order:
     3      nav_checkpoint_x      next route checkpoint, forward      clipped / 50 m
     4      nav_checkpoint_y      next route checkpoint, lateral      clipped / 50 m
     5      acceleration_mps2     d(speed) / dt                       m/s^2
+
+Observation v2 uses ``include_navigation_checkpoint=False`` and receives four
+values: speed, steering, yaw rate and acceleration.  The three local route
+waypoints live in a separate ``navigation`` observation key.
 
 The navigation vector points at the next route checkpoint in the vehicle's
 local frame. It is what tells the policy whether the route turns left or right
@@ -38,6 +42,15 @@ TELEMETRY_FEATURE_NAMES: tuple[str, ...] = (
     "acceleration_mps2",
 )
 TELEMETRY_DIM: int = len(TELEMETRY_FEATURE_NAMES)
+
+#: Telemetry used by observation v2, where navigation is a separate key.
+TELEMETRY_FEATURE_NAMES_NO_NAV: tuple[str, ...] = (
+    "speed_mps",
+    "steering",
+    "yaw_rate_radps",
+    "acceleration_mps2",
+)
+TELEMETRY_DIM_NO_NAV: int = len(TELEMETRY_FEATURE_NAMES_NO_NAV)
 
 # Scale for the local checkpoint vector. Long checkpoint distances saturate at
 # 50 m; the sign and relative bearing remain useful.
@@ -159,11 +172,17 @@ class TelemetryExtractor:
         t1 = extractor.update(vehicle)                 # after every env step
     """
 
-    def __init__(self, dt: float) -> None:
+    def __init__(self, dt: float, include_navigation_checkpoint: bool = True) -> None:
         dt = float(dt)
         if not (math.isfinite(dt) and dt > 0):
             raise ValueError(f"dt must be a positive finite number, got {dt}")
+        if not isinstance(include_navigation_checkpoint, bool):
+            raise ValueError(
+                "include_navigation_checkpoint must be a bool, got "
+                f"{include_navigation_checkpoint!r}"
+            )
         self._dt = dt
+        self._include_navigation_checkpoint = include_navigation_checkpoint
         self._prev_speed = 0.0
         self._prev_heading = 0.0
         self._ready = False
@@ -172,16 +191,33 @@ class TelemetryExtractor:
     def dt(self) -> float:
         return self._dt
 
+    @property
+    def feature_names(self) -> tuple[str, ...]:
+        return (
+            TELEMETRY_FEATURE_NAMES
+            if self._include_navigation_checkpoint
+            else TELEMETRY_FEATURE_NAMES_NO_NAV
+        )
+
+    @property
+    def dim(self) -> int:
+        return len(self.feature_names)
+
+    def _navigation_values(self, vehicle: Any) -> tuple[float, ...]:
+        if not self._include_navigation_checkpoint:
+            return ()
+        return _read_navigation_checkpoint(vehicle)
+
     def reset(self, vehicle: Any) -> np.ndarray:
         """Start a new episode: previous = current, yaw rate/accel = 0."""
         speed = _read_scalar(vehicle, "speed")
         steering = _read_scalar(vehicle, "steering")
         heading = _read_scalar(vehicle, "heading_theta")
-        nav_x, nav_y = _read_navigation_checkpoint(vehicle)
+        nav = self._navigation_values(vehicle)
         self._prev_speed = speed
         self._prev_heading = heading
         self._ready = True
-        return self._pack(speed, steering, 0.0, nav_x, nav_y, 0.0)
+        return self._pack(speed, steering, 0.0, *nav, 0.0)
 
     def update(self, vehicle: Any) -> np.ndarray:
         """Compute telemetry after an env step."""
@@ -191,23 +227,25 @@ class TelemetryExtractor:
         speed = _read_scalar(vehicle, "speed")
         steering = _read_scalar(vehicle, "steering")
         heading = _read_scalar(vehicle, "heading_theta")
-        nav_x, nav_y = _read_navigation_checkpoint(vehicle)
+        nav = self._navigation_values(vehicle)
 
         delta_heading = (heading - self._prev_heading + math.pi) % (2.0 * math.pi) - math.pi
         yaw_rate = delta_heading / self._dt
         acceleration = (speed - self._prev_speed) / self._dt
 
-        packed = self._pack(speed, steering, yaw_rate, nav_x, nav_y, acceleration)
+        packed = self._pack(speed, steering, yaw_rate, *nav, acceleration)
 
         # Commit state only after everything succeeded.
         self._prev_speed = speed
         self._prev_heading = heading
         return packed
 
-    @staticmethod
-    def _pack(*values: float) -> np.ndarray:
+    def _pack(self, *values: float) -> np.ndarray:
         vec = np.asarray(values, dtype=np.float64)
         out = vec.astype(np.float32)
-        if out.shape != (TELEMETRY_DIM,) or not np.all(np.isfinite(out)):
-            raise TelemetryError(f"Invalid telemetry vector: {dict(zip(TELEMETRY_FEATURE_NAMES, values))}")
+        if out.shape != (self.dim,) or not np.all(np.isfinite(out)):
+            raise TelemetryError(
+                "Invalid telemetry vector: "
+                f"{dict(zip(self.feature_names, values))}"
+            )
         return out

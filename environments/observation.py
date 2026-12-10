@@ -1,10 +1,18 @@
 """Observation construction and validation for DriveMind.
 
-Observation contract:
+Observation v1 (default, backward compatible):
 
     {
         "image":     uint8, shape (height, width, 3, stack_size), values [0, 255]
         "telemetry": float32, shape (6,)
+    }
+
+Observation v2 (opt-in, used by the navigation feature extractor):
+
+    {
+        "image":       uint8, shape (height, width, 3, stack_size), values [0, 255]
+        "telemetry":   float32, shape (4,)
+        "navigation":  float32, shape (3, 3): [forward, lateral, valid] x 3
     }
 """
 
@@ -15,10 +23,20 @@ from typing import Any, Mapping
 import numpy as np
 from gymnasium import spaces
 
-from .telemetry import TELEMETRY_DIM, TelemetryExtractor
+from .navigation import (
+    DEFAULT_WAYPOINT_SCALE_M,
+    NAVIGATION_SHAPE,
+    WaypointExtractor,
+)
+from .telemetry import (
+    TELEMETRY_DIM,
+    TELEMETRY_DIM_NO_NAV,
+    TelemetryExtractor,
+)
 
 IMAGE_KEY = "image"
 TELEMETRY_KEY = "telemetry"
+NAVIGATION_KEY = "navigation"
 RGB_CHANNELS = 3
 
 
@@ -54,8 +72,15 @@ def image_shape_from_config(
 
 
 def build_observation_space(
-    image_shape: tuple[int, int, int, int]
+    image_shape: tuple[int, int, int, int],
+    *,
+    navigation_observation: bool = False,
 ) -> spaces.Dict:
+    if not isinstance(navigation_observation, bool):
+        raise ValueError(
+            "navigation_observation must be a bool, got "
+            f"{navigation_observation!r}"
+        )
 
     inf = np.inf
 
@@ -68,6 +93,36 @@ def build_observation_space(
         [inf, 1.0, inf, 1.0, 1.0, inf],
         dtype=np.float32
     )
+
+    if navigation_observation:
+        telemetry_space = spaces.Box(
+            low=low[[0, 1, 2, 5]],
+            high=high[[0, 1, 2, 5]],
+            dtype=np.float32,
+        )
+        nav_space = spaces.Box(
+            low=np.array(
+                [[-1.0, -1.0, 0.0]] * NAVIGATION_SHAPE[0],
+                dtype=np.float32,
+            ),
+            high=np.array(
+                [[1.0, 1.0, 1.0]] * NAVIGATION_SHAPE[0],
+                dtype=np.float32,
+            ),
+            dtype=np.float32,
+        )
+        return spaces.Dict(
+            {
+                IMAGE_KEY: spaces.Box(
+                    low=0,
+                    high=255,
+                    shape=image_shape,
+                    dtype=np.uint8
+                ),
+                TELEMETRY_KEY: telemetry_space,
+                NAVIGATION_KEY: nav_space,
+            }
+        )
 
     return spaces.Dict(
         {
@@ -88,20 +143,38 @@ def build_observation_space(
 
 
 class ObservationBuilder:
+    """Build the observation dictionary for one DriveMind episode."""
 
     def __init__(
         self,
         image_shape: tuple[int, int, int, int],
-        dt: float
+        dt: float,
+        *,
+        navigation_observation: bool = False,
+        waypoint_scale_m: float = DEFAULT_WAYPOINT_SCALE_M,
     ) -> None:
-
+        if not isinstance(navigation_observation, bool):
+            raise ValueError(
+                "navigation_observation must be a bool, got "
+                f"{navigation_observation!r}"
+            )
         self.image_shape = tuple(image_shape)
+        self.navigation_observation = navigation_observation
 
         self.observation_space = build_observation_space(
-            self.image_shape
+            self.image_shape,
+            navigation_observation=navigation_observation,
         )
 
-        self._telemetry = TelemetryExtractor(dt)
+        self._telemetry = TelemetryExtractor(
+            dt,
+            include_navigation_checkpoint=not navigation_observation,
+        )
+        self._waypoints = (
+            WaypointExtractor(waypoint_scale_m)
+            if navigation_observation
+            else None
+        )
 
     @property
     def dt(self) -> float:
@@ -111,11 +184,15 @@ class ObservationBuilder:
     def telemetry(self) -> TelemetryExtractor:
         return self._telemetry
 
+    @property
+    def telemetry_dim(self) -> int:
+        return TELEMETRY_DIM_NO_NAV if self.navigation_observation else TELEMETRY_DIM
+
     def reset(self, raw_obs: Any, vehicle: Any) -> dict[str, np.ndarray]:
 
         telemetry = self._telemetry.reset(vehicle)
 
-        return self._compose(raw_obs, telemetry)
+        return self._compose(raw_obs, telemetry, vehicle)
 
     def step(
         self,
@@ -124,13 +201,11 @@ class ObservationBuilder:
         commanded_action: Any = None
     ) -> dict[str, np.ndarray]:
 
-        # ``commanded_action`` is kept for API compatibility with the wrapper,
-        # but the current telemetry contract uses navigation information instead
-        # of previous-action features.
+        # ``commanded_action`` is kept for API compatibility with the wrapper.
         del commanded_action
         telemetry = self._telemetry.update(vehicle)
 
-        return self._compose(raw_obs, telemetry)
+        return self._compose(raw_obs, telemetry, vehicle)
 
     def _extract_image(self, raw_obs: Any) -> np.ndarray:
 
@@ -182,13 +257,17 @@ class ObservationBuilder:
     def _compose(
         self,
         raw_obs: Any,
-        telemetry: np.ndarray
+        telemetry: np.ndarray,
+        vehicle: Any,
     ) -> dict[str, np.ndarray]:
 
         obs = {
             IMAGE_KEY: self._extract_image(raw_obs),
             TELEMETRY_KEY: telemetry
         }
+
+        if self._waypoints is not None:
+            obs[NAVIGATION_KEY] = self._waypoints.extract(vehicle)
 
         if not self.observation_space.contains(obs):
             raise ObservationError(
@@ -218,7 +297,7 @@ class ObservationBuilder:
         if TELEMETRY_KEY in bad:
             extra = (
                 f" telemetry={obs[TELEMETRY_KEY].tolist()} "
-                "(steering/previous actions must be in [-1, 1])."
+                "(expected shape and range declared by observation_space)."
             )
 
         return (

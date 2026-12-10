@@ -1,4 +1,8 @@
-"""DriveMindEnv: Gymnasium wrapper around MetaDriveEnv (RGB + 6 telemetry values).
+"""DriveMindEnv: Gymnasium wrapper around MetaDriveEnv.
+
+The default observation is the legacy RGB + 6 telemetry contract.  Passing
+``navigation_observation=True`` switches to the v2 contract (RGB + 4 telemetry
+values + three local route waypoints) without changing the default behavior.
 
 Seed semantics (three different things, kept separate on purpose):
 
@@ -32,7 +36,9 @@ from gymnasium import spaces
 from metadrive.component.sensors.rgb_camera import RGBCamera
 from metadrive.envs.metadrive_env import MetaDriveEnv
 
+from .navigation import DEFAULT_WAYPOINT_SCALE_M
 from .observation import ObservationBuilder, image_shape_from_config
+from .reward import RewardV2, RewardV2Config
 from .telemetry import dt_from_config
 
 
@@ -329,6 +335,10 @@ class DriveMindEnv(gym.Env):
         speed_target_kmh: float = 0.0,
         speed_target_reward: float = 0.0,
         speed_min_penalty: float = 0.0,
+        reward_version: str = "legacy",
+        reward_config: Optional[RewardV2Config] = None,
+        navigation_observation: bool = False,
+        waypoint_scale_m: float = DEFAULT_WAYPOINT_SCALE_M,
     ) -> None:
         super().__init__()
         self._env = None
@@ -360,7 +370,25 @@ class DriveMindEnv(gym.Env):
                 "speed_target_kmh must be >= speed_min_kmh, got "
                 f"{self._speed_target_kmh} < {self._speed_min_kmh}"
             )
+
+        if not isinstance(reward_version, str):
+            raise ValueError(f"reward_version must be a string, got {reward_version!r}")
+        if reward_version not in ("legacy", "v2"):
+            raise ValueError(
+                f"reward_version must be 'legacy' or 'v2', got {reward_version!r}"
+            )
+        if not isinstance(navigation_observation, bool):
+            raise ValueError(
+                "navigation_observation must be a bool, got "
+                f"{navigation_observation!r}"
+            )
+        self._reward_version = reward_version
+        self._reward_v2 = (
+            RewardV2(reward_config) if reward_version == "v2" else None
+        )
+        self._navigation_observation = navigation_observation
         self._last_route_completion: Optional[float] = None
+        self._prev_steering_action = 0.0
         self._num_scenarios = _require_int(self._config, "num_scenarios", 1)
         self._start_seed = _require_int(self._config, "start_seed", 0)
         self._fixed_scenario_index = (
@@ -379,7 +407,10 @@ class DriveMindEnv(gym.Env):
         try:
             self._dt = dt_from_config(getattr(self._env, "config", None), self._config)
             self._obs = ObservationBuilder(
-                image_shape_from_config(self._config), self._dt
+                image_shape_from_config(self._config),
+                self._dt,
+                navigation_observation=navigation_observation,
+                waypoint_scale_m=waypoint_scale_m,
             )
             self.observation_space = self._obs.observation_space
         except Exception:
@@ -420,6 +451,7 @@ class DriveMindEnv(gym.Env):
 
         self._scenario_index = index
         self._needs_reset = False
+        self._prev_steering_action = 0.0
         info = dict(info)
         info["drivemind_scenario_index"] = index
         info["drivemind_metadrive_seed"] = metadrive_seed
@@ -445,7 +477,35 @@ class DriveMindEnv(gym.Env):
         vehicle = self._get_vehicle()
         obs = self._obs.step(raw_obs, vehicle, commanded_action=act)
 
-        reward = float(reward)
+        terminated, truncated = bool(terminated), bool(truncated)
+        info = dict(info)
+        if self._reward_v2 is not None:
+            reward = self._step_reward_v2(
+                vehicle=vehicle,
+                action=act,
+                info=info,
+                terminated=terminated,
+            )
+        else:
+            reward = self._step_reward_legacy(
+                vehicle=vehicle,
+                info=info,
+                raw_reward=float(reward),
+            )
+
+        if terminated or truncated:
+            self._needs_reset = True
+        return obs, float(reward), terminated, truncated, info
+
+    def _step_reward_legacy(
+        self,
+        *,
+        vehicle: Any,
+        info: Mapping[str, Any],
+        raw_reward: float,
+    ) -> float:
+        """Original reward shaping, preserved exactly for existing baselines."""
+        reward = float(raw_reward)
         speed = float(vehicle.speed)
         speed_kmh = speed * 3.6
         if self._idle_penalty > 0.0 and speed < self._idle_speed_threshold:
@@ -473,10 +533,61 @@ class DriveMindEnv(gym.Env):
                         reward += self._route_progress_reward * progress
                 self._last_route_completion = route_now
 
-        terminated, truncated = bool(terminated), bool(truncated)
-        if terminated or truncated:
-            self._needs_reset = True
-        return obs, float(reward), terminated, truncated, dict(info)
+        return reward
+
+    def _step_reward_v2(
+        self,
+        *,
+        vehicle: Any,
+        action: np.ndarray,
+        info: dict[str, Any],
+        terminated: bool,
+    ) -> float:
+        """Compute the component-based v2 reward and expose its components."""
+        route_now = self._route_completion(info)
+        lateral, lane_width = self._lateral_info(vehicle)
+        max_speed_kmh = float(getattr(vehicle, "max_speed_km_h", 80.0) or 80.0)
+        steering_delta = abs(float(action[0]) - self._prev_steering_action)
+        navigation = getattr(vehicle, "navigation", None)
+        total_length_m = getattr(navigation, "total_length", None)
+
+        breakdown = self._reward_v2.compute(
+            info=info,
+            speed_mps=float(vehicle.speed),
+            route_completion=route_now,
+            previous_route_completion=self._last_route_completion,
+            total_length_m=total_length_m,
+            lateral_m=lateral,
+            lane_width_m=lane_width,
+            steering_delta=steering_delta,
+            max_speed_kmh=max_speed_kmh,
+            dt=self._dt,
+            terminated=terminated,
+        )
+
+        self._prev_steering_action = float(action[0])
+        if route_now is not None:
+            self._last_route_completion = route_now
+        info.update(breakdown.as_info())
+        return breakdown.total
+
+    @staticmethod
+    def _lateral_info(vehicle: Any) -> tuple[Optional[float], Optional[float]]:
+        """Return lateral offset from the current reference lane and lane width."""
+        try:
+            lanes = vehicle.navigation.current_ref_lanes
+            lane = lanes[0]
+            _long, lateral = lane.local_coordinates(vehicle.position)
+            width = float(lane.width)
+        except (AttributeError, IndexError, TypeError, ValueError):
+            return None, None
+        try:
+            lateral = float(lateral)
+        except (TypeError, ValueError):
+            return None, None
+        if not (math.isfinite(lateral) and math.isfinite(width) and width > 0.0):
+            return None, None
+        return lateral, width
 
     def close(self) -> None:
         env, self._env = self._env, None

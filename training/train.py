@@ -18,6 +18,7 @@ from training.checkpoint import export_bundle
 from training.config import TrainingConfig
 from training_env import create_training_env, create_training_venv
 from vision.feature_extractor import DriveMindFeatureExtractor
+from vision.feature_extractor_v2 import DriveMindNavigationFeatureExtractor
 
 
 def _load_normalized_env(
@@ -87,6 +88,10 @@ def _run_heldout_evaluation(
         str(config.num_scenarios),
         "--horizon",
         str(config.horizon),
+        "--observation-version",
+        config.observation_version,
+        "--reward-version",
+        config.reward_version,
         "--output-dir",
         str(output_dir),
         # Inference is tiny compared with environment stepping. CPU avoids
@@ -128,6 +133,15 @@ def _run_heldout_evaluation(
 def train(config: Optional[TrainingConfig] = None):
     if config is None:
         config = TrainingConfig()
+
+    if (
+        config.observation_version != "v1"
+        or config.reward_version != "legacy"
+    ) and config.experiment_name == TrainingConfig().experiment_name:
+        raise ValueError(
+            "Opt-in observation/reward versions require a distinct "
+            "experiment_name so an existing run is never overwritten."
+        )
 
     cuda_available = torch.cuda.is_available()
     device = "cuda" if cuda_available else "cpu"
@@ -266,8 +280,19 @@ def train(config: Optional[TrainingConfig] = None):
 
             env = create_training_env(config)
 
+            features_extractor_class = (
+                DriveMindNavigationFeatureExtractor
+                if config.observation_version == "v2"
+                else DriveMindFeatureExtractor
+            )
+            if config.observation_version not in ("v1", "v2"):
+                raise ValueError(
+                    "observation_version must be 'v1' or 'v2', got "
+                    f"{config.observation_version!r}"
+                )
+
             policy_kwargs = {
-                "features_extractor_class": DriveMindFeatureExtractor,
+                "features_extractor_class": features_extractor_class,
                 "features_extractor_kwargs": {
                     "features_dim": config.features_dim,
                 },

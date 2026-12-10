@@ -6,7 +6,10 @@ Common rules:
 
 - Import with `from environments import DriveMindEnv`.
 - Everything the environment returns is a **NumPy array / Python scalar**. No PyTorch tensors.
-- Do not change, reorder, add or drop observation keys or telemetry entries on the consumer side.
+- The default observation is the legacy **v1** contract. The navigation-aware
+  **v2** contract is opt-in (`navigation_observation=True`, or
+  `TrainingConfig.observation_version="v2"`). Do not change, reorder, add or
+  drop observation keys or telemetry entries on the consumer side.
 - Call `reset()` before the first `step()` and again after every `terminated or truncated`.
 - One MetaDrive instance per process.
 
@@ -24,8 +27,8 @@ image = obs["image"]
 |---|---|
 | type | `np.ndarray` |
 | shape | `(84, 84, 3, 3)` = `(height, width, channels, stack_size)` |
-| dtype | `float32` |
-| range | `[0, 1]` (already normalized; do not divide by 255) |
+| dtype | `uint8` |
+| range | `[0, 255]` (raw pixels; the PPO feature extractor divides by 255) |
 | frame stack | last axis; **newest frame = index `-1`**; after a reset the older slots are zeros until filled |
 
 **You must**
@@ -49,11 +52,11 @@ x = x.reshape(-1, x.shape[2], x.shape[3])         # (C*S, H, W) = (9, 84, 84)
 
 ## Interface 2 — RL member (continuous control)
 
-**Observation** (exactly these keys):
+**Observation v1 (default, backward compatible)** (exactly these keys):
 
 ```python
 obs = {
-    "image":     np.ndarray,   # (84, 84, 3, 3) float32 in [0, 1]
+    "image":     np.ndarray,   # (84, 84, 3, 3) uint8 in [0, 255]
     "telemetry": np.ndarray,   # (6,) float32
 }
 ```
@@ -65,11 +68,49 @@ Telemetry order (fixed; names in `environments.telemetry.TELEMETRY_FEATURE_NAMES
 | 0 | `speed_mps` | m/s |
 | 1 | `steering` | normalized, [-1, 1] |
 | 2 | `yaw_rate_radps` | rad/s |
-| 3 | `prev_steering_action` | normalized, [-1, 1] |
-| 4 | `prev_throttle_brake_action` | normalized, [-1, 1] |
+| 3 | `nav_checkpoint_x` | next route checkpoint, forward, scaled/clipped by 50 m |
+| 4 | `nav_checkpoint_y` | next route checkpoint, lateral, scaled/clipped by 50 m |
 | 5 | `acceleration_mps2` | m/s² |
 
-Telemetry is **not normalized** (speed, yaw rate and acceleration are physical units). Any normalization belongs to your encoder and must not change the environment.
+Positive lateral values are left, negative values are right, matching
+MetaDrive's local-coordinate convention.
+
+**Observation v2 (opt-in navigation contract)**:
+
+Enable it with `DriveMindEnv(..., navigation_observation=True)` or
+`TrainingConfig(observation_version="v2")`. It adds a dedicated navigation key:
+
+```python
+obs = {
+    "image":      np.ndarray,  # (84, 84, 3, 3) uint8 in [0, 255]
+    "telemetry":  np.ndarray,  # (4,) float32
+    "navigation": np.ndarray,  # (3, 3) float32
+}
+```
+
+Telemetry v2 order (`TELEMETRY_FEATURE_NAMES_NO_NAV`):
+
+| Index | Name | Unit |
+|---|---|---|
+| 0 | `speed_mps` | m/s |
+| 1 | `steering` | normalized, [-1, 1] |
+| 2 | `yaw_rate_radps` | rad/s |
+| 3 | `acceleration_mps2` | m/s² |
+
+Navigation rows are the next three **route** lane endpoints in the ego frame:
+
+| Column | Name | Range |
+|---|---|---|
+| 0 | forward offset / `waypoint_scale_m` (default 100 m) | [-1, 1] |
+| 1 | lateral offset / `waypoint_scale_m` | [-1, 1] |
+| 2 | valid mask | 0 or 1 |
+
+Missing/short-route waypoints are all-zero with `valid=0`. Use the
+`DriveMindNavigationFeatureExtractor` for v2; the v1 extractor accepts only the
+v1 contract.
+
+Telemetry and navigation values are **not normalized** by the environment. Any
+normalization belongs to your encoder and must not change the environment.
 
 **Action** you send to `env.step(action)`:
 
@@ -85,7 +126,21 @@ Space: `Box(-1.0, 1.0, (2,), float32)`. The environment raises `ValueError` for 
 obs, reward, terminated, truncated, info = env.step(action)
 ```
 
-`reward` is a Python `float` (MetaDrive's reward, unmodified). `terminated` and `truncated` are separate Python `bool`s: bootstrap the value on `truncated` (time limit) but not on `terminated`. The RL implementation must preserve the observation contract (no extra keys, no reordering).
+`reward` is a Python `float`. With `reward_version="legacy"` (default) it is
+MetaDrive's reward plus the original DriveMind shaping. With
+`reward_version="v2"` it is the component-based route-aware reward; its signed
+components are exposed in `info` as `reward_progress`, `reward_time`,
+`reward_lane`, `reward_low_speed`, `reward_overspeed`, `reward_smoothness`,
+`reward_terminal`, and `reward_total`. `terminated` and `truncated` are separate
+Python `bool`s: bootstrap the value on `truncated` (time limit) but not on
+`terminated`. The RL implementation must preserve the observation contract (no
+extra keys, no reordering).
+
+Reward-v2 defaults (`environments.reward.RewardV2Config`): target 35 km/h,
+minimum 15 km/h, safe maximum 50 km/h, progress weight 0.5, time cost 0.02,
+lane cost 0.05, low-speed cost 0.05, overspeed cost 0.2, steering-smoothness
+cost 0.05, success +100, out-of-road -20, vehicle/object crash -30, sidewalk
+crash -10. V2 deliberately does **not** add MetaDrive's raw dense reward.
 
 ## Interface 3 — Discrete RL member (DQN)
 

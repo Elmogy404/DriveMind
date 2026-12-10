@@ -10,6 +10,12 @@ class TrainingConfig:
 
     # Environment
     resume_training: bool = False
+    # "v1" is the legacy image + 6-value telemetry contract.  "v2" adds three
+    # local route waypoints and a dedicated navigation encoder.
+    observation_version: str = "v1"
+    # "legacy" preserves the original DriveMind/MetaDrive shaping.  "v2"
+    # replaces dense driving/speed terms with component-based shaping.
+    reward_version: str = "legacy"
     # 3 workers fit the 8 GB WSL instance. Held-out evaluation runs only
     # after the training workers are closed, so it does not add steady-state
     # memory pressure.
@@ -46,6 +52,26 @@ class TrainingConfig:
     speed_target_kmh: float = 35.0
     speed_target_reward: float = 0.2
     speed_min_penalty: float = 0.05
+
+    # Reward v2.  These values are used only when reward_version == "v2".
+    reward_target_speed_kmh: float = 35.0
+    reward_min_speed_kmh: float = 15.0
+    reward_safe_speed_kmh: float = 50.0
+    reward_progress_weight: float = 0.50
+    reward_time_penalty: float = 0.02
+    reward_lane_penalty: float = 0.05
+    reward_low_speed_penalty: float = 0.05
+    reward_overspeed_penalty: float = 0.20
+    reward_steering_smoothness_penalty: float = 0.05
+    reward_steering_deadband: float = 0.05
+    reward_success_bonus: float = 100.0
+    reward_out_of_road_penalty: float = 20.0
+    reward_crash_vehicle_penalty: float = 30.0
+    reward_crash_object_penalty: float = 30.0
+    reward_crash_sidewalk_penalty: float = 10.0
+
+    # Navigation observation v2.
+    waypoint_scale_m: float = 100.0
 
 
     # PPO. The smaller learning rate and epoch count are deliberate: the

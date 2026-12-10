@@ -11,7 +11,12 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from training.config import TrainingConfig
-from vision.contract import PPO_IMAGE_SHAPE, PPO_TELEMETRY_DIM
+from vision.contract import (
+    PPO_IMAGE_SHAPE,
+    PPO_NAVIGATION_SHAPE,
+    PPO_TELEMETRY_DIM,
+    PPO_TELEMETRY_DIM_V2,
+)
 
 
 def _sha256(path: Path) -> str:
@@ -86,11 +91,23 @@ def export_bundle(
         "n_eval_episodes": config.n_eval_episodes,
         "eval_start_seed": config.eval_start_seed,
         "eval_map_region_size": config.eval_map_region_size,
+        "observation_version": config.observation_version,
+        "reward_version": config.reward_version,
+        "waypoint_scale_m": config.waypoint_scale_m,
         "observation_contract": {
             "image_shape": list(PPO_IMAGE_SHAPE),
             "image_dtype": "uint8",
             "image_range": [0, 255],
-            "telemetry_dim": PPO_TELEMETRY_DIM,
+            "telemetry_dim": (
+                PPO_TELEMETRY_DIM_V2
+                if config.observation_version == "v2"
+                else PPO_TELEMETRY_DIM
+            ),
+            **(
+                {"navigation_shape": list(PPO_NAVIGATION_SHAPE)}
+                if config.observation_version == "v2"
+                else {}
+            ),
         },
         "source": {
             "model": str(model_path.resolve()),

@@ -44,7 +44,12 @@ from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 from environments import DriveMindEnv
 from training.config import TrainingConfig
 from training_env import make_env
-from vision.contract import PPO_IMAGE_SHAPE
+from vision.contract import (
+    PPO_IMAGE_SHAPE,
+    PPO_NAVIGATION_SHAPE,
+    PPO_TELEMETRY_DIM,
+    PPO_TELEMETRY_DIM_V2,
+)
 
 DEFAULT_MODEL = (
     PROJECT_ROOT
@@ -154,6 +159,18 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
             "MetaDrive episode horizon in agent decisions. Use the same value "
             "as training so success and timeout rates are comparable."
         ),
+    )
+    parser.add_argument(
+        "--observation-version",
+        choices=("v1", "v2"),
+        default="v1",
+        help="Observation contract used by the checkpoint (default: v1).",
+    )
+    parser.add_argument(
+        "--reward-version",
+        choices=("legacy", "v2"),
+        default="legacy",
+        help="Reward version used when building the evaluation environment.",
     )
     parser.add_argument(
         "--output-dir",
@@ -279,14 +296,36 @@ def validate_observation(env: DriveMindEnv, obs: Mapping[str, Any]) -> None:
     if int(image.min()) < 0 or int(image.max()) > 255:
         raise ValueError("Image values are outside [0, 255].")
 
+    telemetry_space = env.observation_space.spaces.get("telemetry")
+    if telemetry_space is None:
+        raise ValueError("Environment has no telemetry observation space.")
     if not isinstance(telemetry, np.ndarray):
         raise TypeError("Observation 'telemetry' must be a NumPy array.")
-    if telemetry.shape != (6,):
-        raise ValueError(f"Unexpected telemetry shape: {telemetry.shape}.")
+    if telemetry.shape != tuple(telemetry_space.shape):
+        raise ValueError(
+            f"Unexpected telemetry shape: {telemetry.shape}; "
+            f"expected {tuple(telemetry_space.shape)}."
+        )
     if telemetry.dtype != np.float32:
         raise ValueError(f"Unexpected telemetry dtype: {telemetry.dtype}.")
     if not np.all(np.isfinite(telemetry)):
         raise ValueError(f"Telemetry contains non-finite values: {telemetry}.")
+
+    if "navigation" in env.observation_space.spaces:
+        navigation = obs.get("navigation")
+        if not isinstance(navigation, np.ndarray):
+            raise TypeError("Observation 'navigation' must be a NumPy array.")
+        if navigation.shape != PPO_NAVIGATION_SHAPE:
+            raise ValueError(
+                f"Unexpected navigation shape: {navigation.shape}; "
+                f"expected {PPO_NAVIGATION_SHAPE}."
+            )
+        if navigation.dtype != np.float32:
+            raise ValueError(
+                f"Unexpected navigation dtype: {navigation.dtype}."
+            )
+        if not np.all(np.isfinite(navigation)):
+            raise ValueError("Navigation contains non-finite values.")
 
     if not env.observation_space.contains(obs):
         raise ValueError("Observation is not contained in the environment observation space.")
@@ -548,6 +587,8 @@ def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
         start_seed=args.start_seed,
         num_scenarios=args.episodes,
         horizon=args.horizon,
+        observation_version=args.observation_version,
+        reward_version=args.reward_version,
     )
 
     venv: Optional[DummyVecEnv] = None
@@ -859,9 +900,20 @@ def build_summary(
             "scenario_mapping": "metadrive_seed = start_seed + scenario_index",
             "max_steps": args.max_steps,
             "horizon": args.horizon,
+            "observation_version": args.observation_version,
+            "reward_version": args.reward_version,
             "observation_contract": {
                 "image": f"{PPO_IMAGE_SHAPE} uint8 [0, 255]",
-                "telemetry": "(6,) float32",
+                "telemetry": (
+                    f"({PPO_TELEMETRY_DIM_V2},) float32"
+                    if args.observation_version == "v2"
+                    else f"({PPO_TELEMETRY_DIM},) float32"
+                ),
+                **(
+                    {"navigation": f"{PPO_NAVIGATION_SHAPE} float32"}
+                    if args.observation_version == "v2"
+                    else {}
+                ),
             },
             "action_contract": "(2,) float32 in [-1, 1]",
             "vecnormalize": dict(vecnormalize_metadata),

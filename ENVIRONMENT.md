@@ -1,5 +1,13 @@
 # DriveMind — Simulation & Environment (Member 1)
 
+> **Current contract notice.** The binding interface is
+> `ENVIRONMENT_API_CONTRACT.md`. The default v1 observation is a **uint8**
+> image in `[0, 255]` plus six telemetry values (speed, steering, yaw rate,
+> next route checkpoint x/y, acceleration). The opt-in v2 observation adds a
+> `(3, 3)` local waypoint key and uses four telemetry values. Sections below
+> that still describe float32 `[0, 1]` pixels or previous-action telemetry are
+> historical design notes.
+
 Reference for `environments/`. Facts below are tagged where it matters:
 
 - **[source]** verified by reading the MetaDrive 0.4.3 source (tag `MetaDrive-0.4.3`).
