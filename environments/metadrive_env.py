@@ -33,8 +33,18 @@ from typing import Any, Mapping, Optional
 import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
+
+# Select the GL driver before MetaDrive/Panda3D opens a graphics context.
+from .graphics import configure_graphics_environment, configure_panda3d_graphics
+
+configure_graphics_environment()
+
 from metadrive.component.sensors.rgb_camera import RGBCamera
 from metadrive.envs.metadrive_env import MetaDriveEnv
+
+# MetaDrive loads its hard-coded PRC defaults (including 8x MSAA) during the
+# import above; apply DriveMind's override afterwards, before any engine exists.
+configure_panda3d_graphics()
 
 from .navigation import DEFAULT_WAYPOINT_SCALE_M
 from .observation import ObservationBuilder, image_shape_from_config

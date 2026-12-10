@@ -2,8 +2,8 @@
 DriveMind MetaDrive RGB throughput benchmark.
 
 Run from the DriveMind project root:
-    python benchmarks/benchmark_env.py --num-envs 1 --warmup 100 --steps 500
-    python benchmarks/benchmark_env.py --num-envs 4 --warmup 100 --steps 500
+    python tests/benchmark_env.py --num-envs 1 --warmup 100 --steps 500
+    python tests/benchmark_env.py --num-envs 3 --warmup 100 --steps 500
 
 This measures MetaDrive stepping + RGB capture + DriveMind observation construction.
 For num_envs > 1, SubprocVecEnv runs workers in separate processes. The reported
@@ -29,7 +29,13 @@ def percentile_ms(values: list[float], percentile: float) -> float:
     return float(np.percentile(np.asarray(values, dtype=np.float64), percentile))
 
 
-def make_env(rank: int, seed: int, num_scenarios: int, start_scenario: int):
+def make_env(
+    rank: int,
+    seed: int,
+    num_scenarios: int,
+    start_scenario: int,
+    map_region_size: int,
+):
     """Create one independent MetaDrive environment for SubprocVecEnv."""
     def _init():
         scenario_index = (start_scenario + rank) % num_scenarios
@@ -37,6 +43,7 @@ def make_env(rank: int, seed: int, num_scenarios: int, start_scenario: int):
             {
                 "num_scenarios": num_scenarios,
                 "start_seed": seed,
+                "map_region_size": map_region_size,
             },
             scenario_index=scenario_index,
         )
@@ -55,6 +62,8 @@ def main() -> None:
     parser.add_argument("--num-scenarios", type=int, default=20)
     parser.add_argument("--scenario-index", type=int, default=0,
                         help="First scenario index. Workers use consecutive scenario indices.")
+    parser.add_argument("--map-region-size", type=int, default=1024,
+                        help="MetaDrive map footprint; match TrainingConfig.map_region_size.")
     parser.add_argument("--num-envs", type=int, default=1,
                         help="Number of SubprocVecEnv workers.")
     parser.add_argument("--start-method", choices=("spawn", "forkserver", "fork"),
@@ -66,11 +75,19 @@ def main() -> None:
         parser.error("--warmup must be >= 0, --steps and --num-envs must be >= 1")
     if args.num_scenarios < 1:
         parser.error("--num-scenarios must be >= 1")
+    if args.map_region_size < 1:
+        parser.error("--map-region-size must be >= 1")
     if not 0 <= args.scenario_index < args.num_scenarios:
         parser.error("--scenario-index must be in [0, num-scenarios - 1]")
 
     env_fns = [
-        make_env(rank, args.seed, args.num_scenarios, args.scenario_index)
+        make_env(
+            rank,
+            args.seed,
+            args.num_scenarios,
+            args.scenario_index,
+            args.map_region_size,
+        )
         for rank in range(args.num_envs)
     ]
     vec_env = SubprocVecEnv(env_fns, start_method=args.start_method)
@@ -122,6 +139,7 @@ def main() -> None:
             "start_method": args.start_method,
             "seed": args.seed,
             "num_scenarios": args.num_scenarios,
+            "map_region_size": args.map_region_size,
             "scenario_indices": [
                 (args.scenario_index + rank) % args.num_scenarios
                 for rank in range(args.num_envs)

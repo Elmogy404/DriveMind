@@ -59,6 +59,38 @@ from environments.telemetry import TELEMETRY_FEATURE_NAMES  # feature names, in 
 
 Only one MetaDrive instance can exist per process. Create/close environments sequentially, or use one process per environment (e.g. `SubprocVecEnv`).
 
+### Graphics acceleration (WSL)
+
+MetaDrive renders RGB observations headlessly through Panda3D/OpenGL. On WSL,
+Mesa otherwise defaults to the `llvmpipe` software renderer, which dominated
+training time in the original benchmark (~9 PPO FPS). Importing
+`environments.metadrive_env` now configures rendering before Panda3D opens a
+context:
+
+- If WSL's `/dev/dxg` device exists and `GALLIUM_DRIVER` is not already set,
+  select Mesa's hardware `d3d12` driver.
+- If `nvidia-smi` is available and no adapter was chosen, prefer the NVIDIA
+  adapter instead of a hybrid laptop's integrated GPU.
+- Disable MetaDrive's hard-coded 8x MSAA (`multisamples 0`). At 84x84 this
+  adds cost without useful information for the policy.
+
+On the reference WSL machine, a 3-environment PPO smoke test improved from
+about 9 FPS with software rendering to about 61 FPS with D3D12 + MSAA disabled.
+
+Explicit settings always win:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `GALLIUM_DRIVER` | auto (`d3d12` on WSL) | Select the Mesa driver; set `llvmpipe` to force software rendering. |
+| `MESA_D3D12_DEFAULT_ADAPTER_NAME` | auto (`NVIDIA` if detected) | Choose a D3D12 adapter by name substring. |
+| `DRIVEMIND_D3D12_ADAPTER` | unset | Adapter override used only when the standard Mesa variable is unset. |
+| `DRIVEMIND_WSL_GPU` | enabled | Set to `0`/`false`/`off` to skip automatic WSL D3D12 selection. |
+| `DRIVEMIND_MSAA` | `0` | MSAA sample count; set `8` to restore MetaDrive's original setting. |
+
+Keep `TrainingConfig.map_region_size` at `1024` when using three workers on a
+6–8 GB WSL instance. The benchmark was observed to run out of memory with
+three 2048-sized maps; `tests/benchmark_env.py` therefore defaults to 1024.
+
 ## C. Architecture
 
 ```text
@@ -81,6 +113,7 @@ Observation Builder  (environments/observation.py)
 | File | Responsibility |
 |---|---|
 | `environments/metadrive_env.py` | `DriveMindEnv`: config merge + validation, MetaDrive lifecycle, scenario selection/seed mapping, action validation, Gymnasium API. |
+| `environments/graphics.py` | WSL D3D12 driver selection and Panda3D MSAA override, applied before the first render context. |
 | `environments/observation.py` | `ObservationBuilder`, `build_observation_space`, `image_shape_from_config`: extracts and validates the image, combines it with telemetry, checks `observation_space.contains`. |
 | `environments/telemetry.py` | `TelemetryExtractor`, `dt_from_config`, `TELEMETRY_FEATURE_NAMES`: the 6 telemetry values and the decision timestep. |
 | `environments/discrete_action_wrapper.py` | `DiscreteActionWrapper` (9 discrete actions). **[open] — see section F.** |
