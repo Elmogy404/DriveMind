@@ -152,6 +152,17 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--speed-governor-mps",
+        type=float,
+        default=None,
+        help=(
+            "Optional inference-time speed ceiling in m/s. When the ego is "
+            "faster than this, the model throttle is clipped and braking is "
+            "applied proportionally. Steering is never modified. This is an "
+            "external safety layer, not part of the trained policy."
+        ),
+    )
+    parser.add_argument(
         "--horizon",
         type=int,
         default=1000,
@@ -199,6 +210,8 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         parser.error("--train-num-scenarios must be >= 1")
     if args.max_steps < 0:
         parser.error("--max-steps must be >= 0")
+    if args.speed_governor_mps is not None and args.speed_governor_mps <= 0:
+        parser.error("--speed-governor-mps must be > 0")
     if args.horizon < 1:
         parser.error("--horizon must be >= 1")
     if args.render:
@@ -208,6 +221,31 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         )
 
     return args
+
+
+def apply_speed_governor(
+    action: Any,
+    *,
+    speed_mps: float,
+    cap_mps: float,
+) -> np.ndarray:
+    """Clip throttle and brake when the ego exceeds ``cap_mps``.
+
+    Steering is passed through unchanged.  The governor is an optional
+    inference-time safety layer; it never modifies the trained weights.
+    """
+
+    governed = np.asarray(action, dtype=np.float32).reshape(-1).copy()
+    if governed.shape != (2,):
+        raise ValueError(
+            f"speed governor expected a (2,) action, got {governed.shape}"
+        )
+    if speed_mps > cap_mps:
+        brake_throttle = float(
+            np.clip((cap_mps - speed_mps) / 3.0, -1.0, 1.0)
+        )
+        governed[1] = min(float(governed[1]), brake_throttle)
+    return governed
 
 
 def resolve_device(requested: str) -> torch.device:
@@ -741,6 +779,13 @@ def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
                         f"Model returned action shape {action.shape}, expected (2,)."
                     )
 
+                if args.speed_governor_mps is not None:
+                    action = apply_speed_governor(
+                        action,
+                        speed_mps=float(obs["telemetry"][0]),
+                        cap_mps=float(args.speed_governor_mps),
+                    )
+
                 obs, reward, terminated, truncated, info = raw_env.step(action)
                 validate_observation(raw_env, obs)
 
@@ -899,6 +944,7 @@ def build_summary(
             "seed_ranges_overlap": ranges_overlap(training_range, evaluation_range),
             "scenario_mapping": "metadrive_seed = start_seed + scenario_index",
             "max_steps": args.max_steps,
+            "speed_governor_mps": args.speed_governor_mps,
             "horizon": args.horizon,
             "observation_version": args.observation_version,
             "reward_version": args.reward_version,
