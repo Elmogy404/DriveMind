@@ -583,10 +583,25 @@ class DriveMindEnv(gym.Env):
 
     @staticmethod
     def _lateral_info(vehicle: Any) -> tuple[Optional[float], Optional[float]]:
-        """Return lateral offset from the current reference lane and lane width."""
+        """Return lateral offset from the ego vehicle's lane and its width.
+
+        MetaDrive exposes all lanes of the current road.  Using ``lanes[0]``
+        unconditionally would penalize an ego vehicle that starts in lane 1 or
+        2 for not being in lane 0, which fights the lane-centred navigation
+        waypoints and encourages unnecessary lane changes.  The ego lane number
+        is clamped so the lookup still works when the next road has fewer
+        lanes.
+        """
         try:
             lanes = vehicle.navigation.current_ref_lanes
-            lane = lanes[0]
+            lane_number = 0
+            lane_index = getattr(vehicle, "lane_index", None)
+            if isinstance(lane_index, (tuple, list)) and len(lane_index) >= 3:
+                try:
+                    lane_number = max(0, int(lane_index[2]))
+                except (TypeError, ValueError):
+                    lane_number = 0
+            lane = lanes[min(lane_number, len(lanes) - 1)]
             _long, lateral = lane.local_coordinates(vehicle.position)
             width = float(lane.width)
         except (AttributeError, IndexError, TypeError, ValueError):

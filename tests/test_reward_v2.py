@@ -59,6 +59,15 @@ def test_progress_is_zero_without_route_delta():
     assert result.progress == 0.0
 
 
+def test_progress_saturates_at_target_speed():
+    target_mps = 35.0 / 3.6
+    at_target = compute_dense(route_delta=target_mps * 0.1 / 100.0)
+    above_target = compute_dense(route_delta=2.0 * target_mps * 0.1 / 100.0)
+
+    assert at_target.progress == pytest.approx(0.5)
+    assert above_target.progress == pytest.approx(at_target.progress)
+
+
 def test_low_speed_and_overspeed_are_penalized_separately():
     slow = compute_dense(speed_mps=1.0)
     fast = compute_dense(speed_mps=25.0)

@@ -66,10 +66,12 @@ class RewardV2Config:
     crash_object_penalty: float = 30.0
     crash_sidewalk_penalty: float = 10.0
 
-    # The route-progress delta is capped to this many target-speed steps.  This
+    # The route-progress delta is capped to this many target-speed steps.  One
+    # step means progress reward saturates at the target speed, so PPO has no
+    # incentive to speed beyond the target just to farm progress.  The cap also
     # prevents a route-completion jump at an intersection from paying a large
     # one-off bonus.
-    max_progress_steps: float = 2.0
+    max_progress_steps: float = 1.0
 
     def __post_init__(self) -> None:
         for name in (
