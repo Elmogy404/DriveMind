@@ -163,6 +163,58 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--steering-assist-weight",
+        type=float,
+        default=0.0,
+        help=(
+            "Blend weight in [0, 1] for a route-waypoint steering assist. "
+            "0 keeps the PPO steering unchanged."
+        ),
+    )
+    parser.add_argument(
+        "--steering-assist-gain",
+        type=float,
+        default=2.0,
+        help="Gain applied to the route-waypoint steering angle (default: 2).",
+    )
+    parser.add_argument(
+        "--aeb-distance-m",
+        type=float,
+        default=None,
+        help=(
+            "Optional automatic emergency braking distance in metres. When a "
+            "front lidar return is closer than this, throttle is overridden "
+            "with --aeb-brake-throttle."
+        ),
+    )
+    parser.add_argument(
+        "--aeb-ttc-s",
+        type=float,
+        default=1.2,
+        help=(
+            "Also brake when the front lidar distance divided by speed is "
+            "below this time-to-collision threshold (default: 1.2 s)."
+        ),
+    )
+    parser.add_argument(
+        "--aeb-brake-throttle",
+        type=float,
+        default=-0.8,
+        help="Throttle override used by emergency braking (default: -0.8).",
+    )
+    parser.add_argument(
+        "--aeb-num-lasers",
+        type=int,
+        default=60,
+        help="Lidar lasers used by the emergency-braking layer (default: 60).",
+    )
+    parser.add_argument(
+        "--aeb-half-angle-deg",
+        type=float,
+        default=18.0,
+        help="Front half-angle covered by emergency braking (default: 18).",
+    )
+    parser.add_argument(
         "--horizon",
         type=int,
         default=1000,
@@ -212,6 +264,20 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         parser.error("--max-steps must be >= 0")
     if args.speed_governor_mps is not None and args.speed_governor_mps <= 0:
         parser.error("--speed-governor-mps must be > 0")
+    if not 0.0 <= args.steering_assist_weight <= 1.0:
+        parser.error("--steering-assist-weight must be in [0, 1]")
+    if args.steering_assist_gain <= 0:
+        parser.error("--steering-assist-gain must be > 0")
+    if args.aeb_distance_m is not None and args.aeb_distance_m <= 0:
+        parser.error("--aeb-distance-m must be > 0")
+    if args.aeb_ttc_s < 0:
+        parser.error("--aeb-ttc-s must be >= 0")
+    if not -1.0 <= args.aeb_brake_throttle <= 1.0:
+        parser.error("--aeb-brake-throttle must be in [-1, 1]")
+    if args.aeb_num_lasers < 8:
+        parser.error("--aeb-num-lasers must be >= 8")
+    if not 0 < args.aeb_half_angle_deg < 180:
+        parser.error("--aeb-half-angle-deg must be in (0, 180)")
     if args.horizon < 1:
         parser.error("--horizon must be >= 1")
     if args.render:
@@ -246,6 +312,85 @@ def apply_speed_governor(
         )
         governed[1] = min(float(governed[1]), brake_throttle)
     return governed
+
+
+def waypoint_steering(
+    navigation: Any,
+    *,
+    scale_m: float = 100.0,
+    gain: float = 2.0,
+    min_forward_m: float = 5.0,
+) -> float:
+    """Return a steering command toward the first useful route waypoint.
+
+    The v2 navigation observation is ``(3, 3)`` in the ego frame, encoded as
+    ``[forward / scale_m, lateral / scale_m, valid]``.  The first waypoint whose
+    endpoint is not extremely close is used as the aim point.
+    """
+
+    waypoints = np.asarray(navigation, dtype=np.float64)
+    if waypoints.ndim != 2 or waypoints.shape[1] < 3:
+        return 0.0
+    for forward, lateral, valid in waypoints:
+        if not np.isfinite([forward, lateral, valid]).all() or valid < 0.5:
+            continue
+        forward_m = float(forward) * scale_m
+        lateral_m = float(lateral) * scale_m
+        if forward_m < min_forward_m:
+            continue
+        angle = float(np.arctan2(lateral_m, forward_m))
+        return float(np.clip(gain * angle, -1.0, 1.0))
+    return 0.0
+
+
+def front_lidar_distance_m(
+    raw_env: Any,
+    *,
+    num_lasers: int,
+    half_angle_deg: float,
+    perceive_distance_m: float,
+) -> float:
+    """Return the closest front-facing lidar hit in metres, or ``inf``."""
+
+    try:
+        vehicle = raw_env._env.agent
+        cloud, _ = vehicle.lidar.perceive(
+            vehicle,
+            raw_env._env.engine.physics_world,
+            num_lasers=num_lasers,
+            distance=perceive_distance_m,
+        )
+        points = np.asarray(cloud, dtype=np.float64).reshape(-1)
+        if points.size == 0:
+            return float("inf")
+        half = min(
+            points.size // 2,
+            max(1, int(round(points.size * half_angle_deg / 360.0))),
+        )
+        front = np.concatenate([points[: half + 1], points[-half:]])
+        return float(front.min()) * perceive_distance_m
+    except (AttributeError, IndexError, TypeError, ValueError):
+        return float("inf")
+
+
+def apply_aeb(
+    action: Any,
+    *,
+    front_distance_m: float,
+    speed_mps: float,
+    distance_m: float,
+    ttc_s: float,
+    brake_throttle: float,
+) -> np.ndarray:
+    """Override throttle with braking when a front obstacle is too close."""
+
+    braked = np.asarray(action, dtype=np.float32).reshape(-1).copy()
+    if braked.shape != (2,):
+        raise ValueError(f"AEB expected a (2,) action, got {braked.shape}")
+    ttc = front_distance_m / max(abs(speed_mps), 1e-3)
+    if front_distance_m < distance_m or (ttc_s > 0.0 and ttc < ttc_s):
+        braked[1] = min(float(braked[1]), float(brake_throttle))
+    return braked
 
 
 def resolve_device(requested: str) -> torch.device:
@@ -779,11 +924,37 @@ def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
                         f"Model returned action shape {action.shape}, expected (2,)."
                     )
 
+                if args.steering_assist_weight > 0.0:
+                    assist = waypoint_steering(
+                        obs["navigation"],
+                        gain=float(args.steering_assist_gain),
+                    )
+                    weight = float(args.steering_assist_weight)
+                    action[0] = (1.0 - weight) * float(action[0]) + weight * assist
+
                 if args.speed_governor_mps is not None:
                     action = apply_speed_governor(
                         action,
                         speed_mps=float(obs["telemetry"][0]),
                         cap_mps=float(args.speed_governor_mps),
+                    )
+
+                if args.aeb_distance_m is not None:
+                    front_distance = front_lidar_distance_m(
+                        raw_env,
+                        num_lasers=int(args.aeb_num_lasers),
+                        half_angle_deg=float(args.aeb_half_angle_deg),
+                        perceive_distance_m=max(
+                            20.0, float(args.aeb_distance_m) * 3.0
+                        ),
+                    )
+                    action = apply_aeb(
+                        action,
+                        front_distance_m=front_distance,
+                        speed_mps=float(obs["telemetry"][0]),
+                        distance_m=float(args.aeb_distance_m),
+                        ttc_s=float(args.aeb_ttc_s),
+                        brake_throttle=float(args.aeb_brake_throttle),
                     )
 
                 obs, reward, terminated, truncated, info = raw_env.step(action)
@@ -945,6 +1116,15 @@ def build_summary(
             "scenario_mapping": "metadrive_seed = start_seed + scenario_index",
             "max_steps": args.max_steps,
             "speed_governor_mps": args.speed_governor_mps,
+            "steering_assist_weight": args.steering_assist_weight,
+            "steering_assist_gain": args.steering_assist_gain,
+            "aeb": {
+                "distance_m": args.aeb_distance_m,
+                "ttc_s": args.aeb_ttc_s,
+                "brake_throttle": args.aeb_brake_throttle,
+                "num_lasers": args.aeb_num_lasers,
+                "half_angle_deg": args.aeb_half_angle_deg,
+            },
             "horizon": args.horizon,
             "observation_version": args.observation_version,
             "reward_version": args.reward_version,
