@@ -13,6 +13,10 @@ class TrainingConfig:
     resume_training: bool = False
     # Optional v2 checkpoint used to warm-start a new v3 sensor-fusion run.
     warm_start_from: Optional[Path] = None
+    # Optional matching VecNormalize file.  Restoring this is important: the
+    # v2 policy expects normalized telemetry and a fresh v3 run would otherwise
+    # start with different input statistics.
+    warm_start_vecnormalize_from: Optional[Path] = None
     # "v1" is the legacy image + 6-value telemetry contract.  "v2" adds three
     # local route waypoints and a dedicated navigation encoder.
     observation_version: str = "v1"

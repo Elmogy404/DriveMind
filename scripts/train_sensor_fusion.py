@@ -12,20 +12,28 @@ from pathlib import Path
 from training.config import TrainingConfig
 from training.train import train
 
-V2_CHECKPOINT = Path(
-    "checkpoints/ppo_vision_telemetry_uint8_3env_1024_rewardv2_navigation/"
-    "ppo_vision_telemetry_uint8_3env_1024_rewardv2_navigation_149994_steps.zip"
+V2_EXPERIMENT = Path(
+    "checkpoints/ppo_vision_telemetry_uint8_3env_1024_rewardv2_navigation"
+)
+V2_CHECKPOINT = (
+    V2_EXPERIMENT
+    / "ppo_vision_telemetry_uint8_3env_1024_rewardv2_navigation_149994_steps.zip"
+)
+V2_VECNORMALIZE = (
+    V2_EXPERIMENT
+    / "ppo_vision_telemetry_uint8_3env_1024_rewardv2_navigation_vecnormalize_149994_steps.pkl"
 )
 
 
 def build_config() -> TrainingConfig:
     return TrainingConfig(
         experiment_name=(
-            "ppo_sensor_fusion_uint8_3env_1024_rewardv2_nav_govtrain23"
+            "ppo_sensor_fusion_uint8_3env_1024_rewardv2_nav_govtrain23_run2"
         ),
         observation_version="v3",
         reward_version="v2",
         warm_start_from=V2_CHECKPOINT,
+        warm_start_vecnormalize_from=V2_VECNORMALIZE,
         total_timesteps=150_000,
         training_speed_governor_mps=6.39,
         eval_speed_governor_mps=6.39,

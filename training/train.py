@@ -1,6 +1,7 @@
 import json
 import math
 import os
+import pickle
 import shutil
 import subprocess
 import sys
@@ -285,6 +286,22 @@ def train(config: Optional[TrainingConfig] = None):
             print("\nNew Training Mode")
 
             env = create_training_env(config)
+            if config.warm_start_vecnormalize_from is not None:
+                # VecNormalize.load() rejects a v3 observation space because
+                # its key set differs from v2.  The telemetry statistics are
+                # still compatible, so copy only that RunningMeanStd.
+                with open(config.warm_start_vecnormalize_from, "rb") as handle:
+                    source_stats = pickle.load(handle)
+                if "telemetry" not in getattr(source_stats, "obs_rms", {}):
+                    raise ValueError(
+                        "VecNormalize source has no telemetry statistics: "
+                        f"{config.warm_start_vecnormalize_from}"
+                    )
+                env.obs_rms["telemetry"] = source_stats.obs_rms["telemetry"]
+                print(
+                    "Warm-started telemetry normalization from:",
+                    config.warm_start_vecnormalize_from,
+                )
 
             if config.observation_version == "v3":
                 features_extractor_class = DriveMindSensorFusionFeatureExtractor
