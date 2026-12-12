@@ -86,24 +86,27 @@ env PYTHONPATH=. .venv/bin/python scripts/evaluate_metadrive_expert.py \
   --output-dir evaluation/results/metadrive_expert_gov23_60ep
 ```
 
-### Video
+### Videos
 
-A successful held-out episode from the 85% controller:
+A successful held-out episode from the 85% controller, in two views:
 
 ```
-evaluation/videos/metadrive_expert_gov23_seed100000.mp4
+evaluation/videos/metadrive_expert_gov23_seed100000_3d.mp4   # first-person 3D
+evaluation/videos/metadrive_expert_gov23_seed100000.mp4      # top-down
 ```
 
 - Seed `100000`, 580 steps, success `True`, route completion `98.7%`.
-- 960x720, 10 fps, 581 frames, about 58 seconds.
-- Top-down view with speed, step, and route overlay. The recording is top-down
-  because the training environment is headless; this avoids requiring a
-  separate 3D camera window.
+- 3D video: 1280x720, 10 fps, 581 frames, about 58 seconds, 21 MB.
+- Top-down video: 960x720, 10 fps, 581 frames, about 58 seconds, 11 MB.
+- Both have speed, step, and route overlays. The 3D view is the ego vehicle's
+  forward RGB camera; the top-down view is useful for seeing lane and route
+  context.
 
-Record it again with:
+Record them again with:
 
 ```bash
-PYTHONPATH=. .venv/bin/python scripts/record_expert_video.py --seed 100000
+PYTHONPATH=. .venv/bin/python scripts/record_expert_video_3d.py --seed 100000
+PYTHONPATH=. .venv/bin/python scripts/record_expert_video.py    --seed 100000
 ```
 
 ## 5. v3 sensor fusion
