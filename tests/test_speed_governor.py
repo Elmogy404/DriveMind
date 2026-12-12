@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from environments import DriveMindEnv
 from evaluation.evaluate_ppo import apply_aeb, apply_speed_governor, waypoint_steering
 
 
@@ -120,3 +121,16 @@ def test_aeb_leaves_action_alone_when_clear():
     )
 
     np.testing.assert_allclose(braked, action)
+
+
+def test_training_env_governor_matches_inference_rule():
+    env = DriveMindEnv.__new__(DriveMindEnv)
+    env._speed_governor_mps = 6.39
+    env._get_vehicle = lambda: type("V", (), {"speed": 10.0})()
+    action = np.array([0.2, 0.9], dtype=np.float32)
+
+    governed = env._apply_speed_governor(action)
+
+    expected = apply_speed_governor(action, speed_mps=10.0, cap_mps=6.39)
+    np.testing.assert_allclose(governed, expected)
+    assert action[1] == pytest.approx(0.9)

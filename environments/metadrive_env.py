@@ -348,6 +348,10 @@ class DriveMindEnv(gym.Env):
         reward_version: str = "legacy",
         reward_config: Optional[RewardV2Config] = None,
         navigation_observation: bool = False,
+        lidar_observation: bool = False,
+        lidar_num_lasers: int = 60,
+        lidar_distance_m: float = 50.0,
+        speed_governor_mps: Optional[float] = None,
         waypoint_scale_m: float = DEFAULT_WAYPOINT_SCALE_M,
     ) -> None:
         super().__init__()
@@ -392,11 +396,43 @@ class DriveMindEnv(gym.Env):
                 "navigation_observation must be a bool, got "
                 f"{navigation_observation!r}"
             )
+        if not isinstance(lidar_observation, bool):
+            raise ValueError(
+                f"lidar_observation must be a bool, got {lidar_observation!r}"
+            )
+        if lidar_observation and not navigation_observation:
+            raise ValueError("lidar_observation requires navigation_observation")
+        if (
+            isinstance(lidar_num_lasers, bool)
+            or not isinstance(lidar_num_lasers, numbers.Integral)
+            or int(lidar_num_lasers) < 8
+        ):
+            raise ValueError(
+                "lidar_num_lasers must be an integer >= 8, got "
+                f"{lidar_num_lasers!r}"
+            )
+        lidar_distance_m = self._nonnegative_float(
+            "lidar_distance_m", lidar_distance_m
+        )
+        if lidar_distance_m <= 0.0:
+            raise ValueError(
+                f"lidar_distance_m must be > 0, got {lidar_distance_m!r}"
+            )
         self._reward_version = reward_version
         self._reward_v2 = (
             RewardV2(reward_config) if reward_version == "v2" else None
         )
         self._navigation_observation = navigation_observation
+        self._lidar_observation = lidar_observation
+        self._lidar_num_lasers = int(lidar_num_lasers)
+        self._lidar_distance_m = lidar_distance_m
+        if speed_governor_mps is None:
+            self._speed_governor_mps = None
+        else:
+            governor = self._nonnegative_float(
+                "speed_governor_mps", speed_governor_mps
+            )
+            self._speed_governor_mps = governor if governor > 0.0 else None
         self._last_route_completion: Optional[float] = None
         self._prev_steering_action = 0.0
         self._num_scenarios = _require_int(self._config, "num_scenarios", 1)
@@ -420,6 +456,9 @@ class DriveMindEnv(gym.Env):
                 image_shape_from_config(self._config),
                 self._dt,
                 navigation_observation=navigation_observation,
+                lidar_observation=lidar_observation,
+                lidar_num_lasers=self._lidar_num_lasers,
+                lidar_distance_m=self._lidar_distance_m,
                 waypoint_scale_m=waypoint_scale_m,
             )
             self.observation_space = self._obs.observation_space
@@ -456,7 +495,11 @@ class DriveMindEnv(gym.Env):
         raw_obs, info = self._reset_metadrive(metadrive_seed)
 
         vehicle = self._get_vehicle()
-        obs = self._obs.reset(raw_obs, vehicle)
+        obs = self._obs.reset(
+            raw_obs,
+            vehicle,
+            physics_world=self._physics_world(),
+        )
         self._check_action_space_once()
 
         self._scenario_index = index
@@ -477,6 +520,8 @@ class DriveMindEnv(gym.Env):
             )
 
         act = self._validate_action(action)
+        if self._speed_governor_mps is not None:
+            act = self._apply_speed_governor(act)
         result = self._env.step(act)
         if not (isinstance(result, tuple) and len(result) == 5):
             raise RuntimeError(
@@ -485,7 +530,12 @@ class DriveMindEnv(gym.Env):
         raw_obs, reward, terminated, truncated, info = result
 
         vehicle = self._get_vehicle()
-        obs = self._obs.step(raw_obs, vehicle, commanded_action=act)
+        obs = self._obs.step(
+            raw_obs,
+            vehicle,
+            commanded_action=act,
+            physics_world=self._physics_world(),
+        )
 
         terminated, truncated = bool(terminated), bool(truncated)
         info = dict(info)
@@ -684,6 +734,27 @@ class DriveMindEnv(gym.Env):
         if vehicle is None:
             raise RuntimeError("MetaDrive `env.agent` is None.")
         return vehicle
+
+    def _physics_world(self) -> Any:
+        """Return MetaDrive's physics world for direct lidar queries."""
+        engine = getattr(self._env, "engine", None)
+        return getattr(engine, "physics_world", None)
+
+    def _apply_speed_governor(self, action: np.ndarray) -> np.ndarray:
+        """Cap speed during training so the policy sees its deployment regime."""
+        assert self._speed_governor_mps is not None
+        governed = action.copy()
+        speed = float(self._get_vehicle().speed)
+        if speed > self._speed_governor_mps:
+            brake = float(
+                np.clip(
+                    (self._speed_governor_mps - speed) / 3.0,
+                    -1.0,
+                    1.0,
+                )
+            )
+            governed[1] = min(float(governed[1]), brake)
+        return governed
 
     def _validate_action(self, action: Any) -> np.ndarray:
         try:

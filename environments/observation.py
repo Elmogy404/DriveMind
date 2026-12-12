@@ -14,6 +14,15 @@ Observation v2 (opt-in, used by the navigation feature extractor):
         "telemetry":   float32, shape (4,)
         "navigation":  float32, shape (3, 3): [forward, lateral, valid] x 3
     }
+
+Observation v3 (opt-in, sensor fusion):
+
+    {
+        "image":       uint8, shape (height, width, 3, stack_size), values [0, 255]
+        "telemetry":   float32, shape (4,)
+        "navigation":  float32, shape (3, 3): [forward, lateral, valid] x 3
+        "lidar":       float32, shape (lidar_num_lasers,), values [0, 1]
+    }
 """
 
 from __future__ import annotations
@@ -23,6 +32,11 @@ from typing import Any, Mapping
 import numpy as np
 from gymnasium import spaces
 
+from .lidar import (
+    DEFAULT_LIDAR_DISTANCE_M,
+    DEFAULT_LIDAR_NUM_LASERS,
+    LidarObservation,
+)
 from .navigation import (
     DEFAULT_WAYPOINT_SCALE_M,
     NAVIGATION_SHAPE,
@@ -37,6 +51,7 @@ from .telemetry import (
 IMAGE_KEY = "image"
 TELEMETRY_KEY = "telemetry"
 NAVIGATION_KEY = "navigation"
+LIDAR_KEY = "lidar"
 RGB_CHANNELS = 3
 
 
@@ -75,11 +90,25 @@ def build_observation_space(
     image_shape: tuple[int, int, int, int],
     *,
     navigation_observation: bool = False,
+    lidar_observation: bool = False,
+    lidar_shape: tuple[int, ...] = (DEFAULT_LIDAR_NUM_LASERS,),
 ) -> spaces.Dict:
     if not isinstance(navigation_observation, bool):
         raise ValueError(
             "navigation_observation must be a bool, got "
             f"{navigation_observation!r}"
+        )
+    if not isinstance(lidar_observation, bool):
+        raise ValueError(
+            f"lidar_observation must be a bool, got {lidar_observation!r}"
+        )
+    if lidar_observation and not navigation_observation:
+        raise ValueError("lidar_observation requires navigation_observation")
+    if lidar_observation and (
+        not isinstance(lidar_shape, tuple) or len(lidar_shape) != 1
+    ):
+        raise ValueError(
+            f"lidar_shape must be a 1-D tuple, got {lidar_shape!r}"
         )
 
     inf = np.inf
@@ -111,18 +140,24 @@ def build_observation_space(
             ),
             dtype=np.float32,
         )
-        return spaces.Dict(
-            {
-                IMAGE_KEY: spaces.Box(
-                    low=0,
-                    high=255,
-                    shape=image_shape,
-                    dtype=np.uint8
-                ),
-                TELEMETRY_KEY: telemetry_space,
-                NAVIGATION_KEY: nav_space,
-            }
-        )
+        observation_spaces = {
+            IMAGE_KEY: spaces.Box(
+                low=0,
+                high=255,
+                shape=image_shape,
+                dtype=np.uint8
+            ),
+            TELEMETRY_KEY: telemetry_space,
+            NAVIGATION_KEY: nav_space,
+        }
+        if lidar_observation:
+            observation_spaces[LIDAR_KEY] = spaces.Box(
+                low=0.0,
+                high=1.0,
+                shape=lidar_shape,
+                dtype=np.float32,
+            )
+        return spaces.Dict(observation_spaces)
 
     return spaces.Dict(
         {
@@ -151,6 +186,9 @@ class ObservationBuilder:
         dt: float,
         *,
         navigation_observation: bool = False,
+        lidar_observation: bool = False,
+        lidar_num_lasers: int = DEFAULT_LIDAR_NUM_LASERS,
+        lidar_distance_m: float = DEFAULT_LIDAR_DISTANCE_M,
         waypoint_scale_m: float = DEFAULT_WAYPOINT_SCALE_M,
     ) -> None:
         if not isinstance(navigation_observation, bool):
@@ -158,12 +196,30 @@ class ObservationBuilder:
                 "navigation_observation must be a bool, got "
                 f"{navigation_observation!r}"
             )
+        if not isinstance(lidar_observation, bool):
+            raise ValueError(
+                f"lidar_observation must be a bool, got {lidar_observation!r}"
+            )
+        if lidar_observation and not navigation_observation:
+            raise ValueError("lidar_observation requires navigation_observation")
         self.image_shape = tuple(image_shape)
         self.navigation_observation = navigation_observation
+        self.lidar_observation = lidar_observation
 
+        self._lidar = (
+            LidarObservation(lidar_num_lasers, lidar_distance_m)
+            if lidar_observation
+            else None
+        )
         self.observation_space = build_observation_space(
             self.image_shape,
             navigation_observation=navigation_observation,
+            lidar_observation=lidar_observation,
+            lidar_shape=(
+                self._lidar.shape
+                if self._lidar is not None
+                else (DEFAULT_LIDAR_NUM_LASERS,)
+            ),
         )
 
         self._telemetry = TelemetryExtractor(
@@ -188,24 +244,34 @@ class ObservationBuilder:
     def telemetry_dim(self) -> int:
         return TELEMETRY_DIM_NO_NAV if self.navigation_observation else TELEMETRY_DIM
 
-    def reset(self, raw_obs: Any, vehicle: Any) -> dict[str, np.ndarray]:
+    @property
+    def lidar_dim(self) -> int:
+        return 0 if self._lidar is None else self._lidar.num_lasers
+
+    def reset(
+        self,
+        raw_obs: Any,
+        vehicle: Any,
+        physics_world: Any = None,
+    ) -> dict[str, np.ndarray]:
 
         telemetry = self._telemetry.reset(vehicle)
 
-        return self._compose(raw_obs, telemetry, vehicle)
+        return self._compose(raw_obs, telemetry, vehicle, physics_world)
 
     def step(
         self,
         raw_obs: Any,
         vehicle: Any,
-        commanded_action: Any = None
+        commanded_action: Any = None,
+        physics_world: Any = None,
     ) -> dict[str, np.ndarray]:
 
         # ``commanded_action`` is kept for API compatibility with the wrapper.
         del commanded_action
         telemetry = self._telemetry.update(vehicle)
 
-        return self._compose(raw_obs, telemetry, vehicle)
+        return self._compose(raw_obs, telemetry, vehicle, physics_world)
 
     def _extract_image(self, raw_obs: Any) -> np.ndarray:
 
@@ -259,6 +325,7 @@ class ObservationBuilder:
         raw_obs: Any,
         telemetry: np.ndarray,
         vehicle: Any,
+        physics_world: Any = None,
     ) -> dict[str, np.ndarray]:
 
         obs = {
@@ -268,6 +335,9 @@ class ObservationBuilder:
 
         if self._waypoints is not None:
             obs[NAVIGATION_KEY] = self._waypoints.extract(vehicle)
+
+        if self._lidar is not None:
+            obs[LIDAR_KEY] = self._lidar.extract(vehicle, physics_world)
 
         if not self.observation_space.contains(obs):
             raise ObservationError(

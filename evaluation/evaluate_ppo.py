@@ -46,6 +46,7 @@ from training.config import TrainingConfig
 from training_env import make_env
 from vision.contract import (
     PPO_IMAGE_SHAPE,
+    PPO_LIDAR_SHAPE,
     PPO_NAVIGATION_SHAPE,
     PPO_TELEMETRY_DIM,
     PPO_TELEMETRY_DIM_V2,
@@ -225,7 +226,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--observation-version",
-        choices=("v1", "v2"),
+        choices=("v1", "v2", "v3"),
         default="v1",
         help="Observation contract used by the checkpoint (default: v1).",
     )
@@ -509,6 +510,22 @@ def validate_observation(env: DriveMindEnv, obs: Mapping[str, Any]) -> None:
             )
         if not np.all(np.isfinite(navigation)):
             raise ValueError("Navigation contains non-finite values.")
+
+    if "lidar" in env.observation_space.spaces:
+        lidar = obs.get("lidar")
+        if not isinstance(lidar, np.ndarray):
+            raise TypeError("Observation 'lidar' must be a NumPy array.")
+        if lidar.shape != PPO_LIDAR_SHAPE:
+            raise ValueError(
+                f"Unexpected lidar shape: {lidar.shape}; "
+                f"expected {PPO_LIDAR_SHAPE}."
+            )
+        if lidar.dtype != np.float32:
+            raise ValueError(f"Unexpected lidar dtype: {lidar.dtype}.")
+        if not np.all(np.isfinite(lidar)):
+            raise ValueError("Lidar contains non-finite values.")
+        if float(lidar.min()) < 0.0 or float(lidar.max()) > 1.0:
+            raise ValueError("Lidar values are outside [0, 1].")
 
     if not env.observation_space.contains(obs):
         raise ValueError("Observation is not contained in the environment observation space.")
@@ -1132,12 +1149,17 @@ def build_summary(
                 "image": f"{PPO_IMAGE_SHAPE} uint8 [0, 255]",
                 "telemetry": (
                     f"({PPO_TELEMETRY_DIM_V2},) float32"
-                    if args.observation_version == "v2"
+                    if args.observation_version in ("v2", "v3")
                     else f"({PPO_TELEMETRY_DIM},) float32"
                 ),
                 **(
                     {"navigation": f"{PPO_NAVIGATION_SHAPE} float32"}
-                    if args.observation_version == "v2"
+                    if args.observation_version in ("v2", "v3")
+                    else {}
+                ),
+                **(
+                    {"lidar": f"{PPO_LIDAR_SHAPE} float32 [0, 1]"}
+                    if args.observation_version == "v3"
                     else {}
                 ),
             },

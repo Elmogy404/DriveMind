@@ -16,9 +16,11 @@ from stable_baselines3.common.vec_env import VecNormalize
 
 from training.checkpoint import export_bundle
 from training.config import TrainingConfig
+from training.warm_start import warm_start_sensor_fusion
 from training_env import create_training_env, create_training_venv
 from vision.feature_extractor import DriveMindFeatureExtractor
 from vision.feature_extractor_v2 import DriveMindNavigationFeatureExtractor
+from vision.feature_extractor_v3 import DriveMindSensorFusionFeatureExtractor
 
 
 def _load_normalized_env(
@@ -99,6 +101,10 @@ def _run_heldout_evaluation(
         "--device",
         "cpu",
     ]
+    if config.eval_speed_governor_mps is not None:
+        command.extend(
+            ["--speed-governor-mps", str(config.eval_speed_governor_mps)]
+        )
     if not config.eval_deterministic:
         command.append("--stochastic")
 
@@ -280,14 +286,15 @@ def train(config: Optional[TrainingConfig] = None):
 
             env = create_training_env(config)
 
-            features_extractor_class = (
-                DriveMindNavigationFeatureExtractor
-                if config.observation_version == "v2"
-                else DriveMindFeatureExtractor
-            )
-            if config.observation_version not in ("v1", "v2"):
+            if config.observation_version == "v3":
+                features_extractor_class = DriveMindSensorFusionFeatureExtractor
+            elif config.observation_version == "v2":
+                features_extractor_class = DriveMindNavigationFeatureExtractor
+            elif config.observation_version == "v1":
+                features_extractor_class = DriveMindFeatureExtractor
+            else:
                 raise ValueError(
-                    "observation_version must be 'v1' or 'v2', got "
+                    "observation_version must be 'v1', 'v2' or 'v3', got "
                     f"{config.observation_version!r}"
                 )
 
@@ -325,6 +332,18 @@ def train(config: Optional[TrainingConfig] = None):
                 seed=config.seed,
                 device=device,
                 verbose=1,
+            )
+
+        if config.warm_start_from is not None:
+            if config.observation_version != "v3":
+                raise ValueError(
+                    "warm_start_from is only supported for observation_version 'v3'"
+                )
+            report = warm_start_sensor_fusion(model, config.warm_start_from)
+            print(
+                "Warm-started v3 from:",
+                config.warm_start_from,
+                f"(copied={report['copied']}, skipped={report['skipped']})",
             )
 
         print("\nPPO initialized.")

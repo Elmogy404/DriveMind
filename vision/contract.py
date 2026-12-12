@@ -19,3 +19,7 @@ PPO_TELEMETRY_DIM_V2: int = 4
 #: Local waypoint observation: (waypoints, [forward, lateral, valid]).
 PPO_NAVIGATION_SHAPE: tuple[int, int] = (3, 3)
 PPO_NAVIGATION_DIM: int = PPO_NAVIGATION_SHAPE[0] * PPO_NAVIGATION_SHAPE[1]
+
+#: Sensor-fusion (v3) lidar vector.  MetaDrive laser 0 points forward.
+PPO_LIDAR_DIM: int = 60
+PPO_LIDAR_SHAPE: tuple[int] = (PPO_LIDAR_DIM,)

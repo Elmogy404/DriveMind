@@ -5,6 +5,7 @@ from environments.reward import RewardV2Config
 from training.config import TrainingConfig
 from vision.contract import (
     PPO_IMAGE_SHAPE,
+    PPO_LIDAR_SHAPE,
     PPO_NAVIGATION_SHAPE,
     PPO_TELEMETRY_DIM,
     PPO_TELEMETRY_DIM_V2,
@@ -35,9 +36,9 @@ def make_env(config=None):
     if config is None:
         config = TrainingConfig()
 
-    if config.observation_version not in ("v1", "v2"):
+    if config.observation_version not in ("v1", "v2", "v3"):
         raise ValueError(
-            "observation_version must be 'v1' or 'v2', got "
+            "observation_version must be 'v1', 'v2' or 'v3', got "
             f"{config.observation_version!r}"
         )
     if config.reward_version not in ("legacy", "v2"):
@@ -46,7 +47,8 @@ def make_env(config=None):
             f"{config.reward_version!r}"
         )
 
-    navigation_observation = config.observation_version == "v2"
+    navigation_observation = config.observation_version in ("v2", "v3")
+    lidar_observation = config.observation_version == "v3"
 
     def _init():
         env = DriveMindEnv({
@@ -69,6 +71,10 @@ def make_env(config=None):
                else None
            ),
            navigation_observation=navigation_observation,
+           lidar_observation=lidar_observation,
+           lidar_num_lasers=config.lidar_num_lasers,
+           lidar_distance_m=config.lidar_distance_m,
+           speed_governor_mps=config.training_speed_governor_mps,
            waypoint_scale_m=config.waypoint_scale_m)
 
         image_shape = tuple(env.observation_space["image"].shape)
@@ -101,6 +107,15 @@ def make_env(config=None):
                 raise ValueError(
                     f"PPO training expected navigation shape "
                     f"{PPO_NAVIGATION_SHAPE}, got {nav_shape}."
+                )
+
+        if lidar_observation:
+            lidar_shape = tuple(env.observation_space["lidar"].shape)
+            if lidar_shape != PPO_LIDAR_SHAPE:
+                env.close()
+                raise ValueError(
+                    f"PPO training expected lidar shape "
+                    f"{PPO_LIDAR_SHAPE}, got {lidar_shape}."
                 )
 
         return env

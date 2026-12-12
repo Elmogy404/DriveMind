@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Optional
 
 
 @dataclass
@@ -10,6 +11,8 @@ class TrainingConfig:
 
     # Environment
     resume_training: bool = False
+    # Optional v2 checkpoint used to warm-start a new v3 sensor-fusion run.
+    warm_start_from: Optional[Path] = None
     # "v1" is the legacy image + 6-value telemetry contract.  "v2" adds three
     # local route waypoints and a dedicated navigation encoder.
     observation_version: str = "v1"
@@ -72,6 +75,15 @@ class TrainingConfig:
 
     # Navigation observation v2.
     waypoint_scale_m: float = 100.0
+
+    # Sensor-fusion observation v3.  MetaDrive's default lidar sensor is
+    # queried directly; these values only control the compact observation.
+    lidar_num_lasers: int = 60
+    lidar_distance_m: float = 50.0
+    # Optional training-time / held-out-evaluation speed governor.  Applying
+    # the same cap in both keeps the evaluated regime identical to training.
+    training_speed_governor_mps: Optional[float] = None
+    eval_speed_governor_mps: Optional[float] = None
 
 
     # PPO. The smaller learning rate and epoch count are deliberate: the
