@@ -1,6 +1,8 @@
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
+from gymnasium import spaces
 
 from environments import DriveMindEnv
+from environments.expert_observation import EXPERT_OBSERVATION_DIM
 from environments.reward import RewardV2Config
 from training.config import TrainingConfig
 from vision.contract import (
@@ -36,9 +38,9 @@ def make_env(config=None):
     if config is None:
         config = TrainingConfig()
 
-    if config.observation_version not in ("v1", "v2", "v3"):
+    if config.observation_version not in ("v1", "v2", "v3", "v4"):
         raise ValueError(
-            "observation_version must be 'v1', 'v2' or 'v3', got "
+            "observation_version must be 'v1', 'v2', 'v3' or 'v4', got "
             f"{config.observation_version!r}"
         )
     if config.reward_version not in ("legacy", "v2"):
@@ -47,6 +49,7 @@ def make_env(config=None):
             f"{config.reward_version!r}"
         )
 
+    expert_observation = config.observation_version == "v4"
     navigation_observation = config.observation_version in ("v2", "v3")
     lidar_observation = config.observation_version == "v3"
 
@@ -75,7 +78,20 @@ def make_env(config=None):
            lidar_num_lasers=config.lidar_num_lasers,
            lidar_distance_m=config.lidar_distance_m,
            speed_governor_mps=config.training_speed_governor_mps,
-           waypoint_scale_m=config.waypoint_scale_m)
+           waypoint_scale_m=config.waypoint_scale_m,
+           expert_observation=expert_observation)
+
+        if expert_observation:
+            if not isinstance(env.observation_space, spaces.Box) or tuple(
+                env.observation_space.shape
+            ) != (EXPERT_OBSERVATION_DIM,):
+                env.close()
+                raise ValueError(
+                    "Observation v4 must produce a Box"
+                    f"({EXPERT_OBSERVATION_DIM},) vector, got "
+                    f"{env.observation_space}."
+                )
+            return env
 
         image_shape = tuple(env.observation_space["image"].shape)
         if image_shape != PPO_IMAGE_SHAPE:
@@ -151,13 +167,21 @@ def create_training_env(config=None):
         config = TrainingConfig()
 
     vec_env = create_training_venv(config)
+    # v4 is a flat Box observation; VecNormalize then normalizes the entire
+    # vector (norm_obs_keys must remain None).  Dict observations continue to
+    # normalize only telemetry, leaving uint8 pixels untouched.
+    norm_obs_keys = (
+        None
+        if config.observation_version == "v4"
+        else ["telemetry"]
+    )
 
     env = VecNormalize(
         vec_env,
         training=True,
         norm_obs=config.normalize_observations,
         norm_reward=config.normalize_rewards,
-        norm_obs_keys=["telemetry"],
+        norm_obs_keys=norm_obs_keys,
         clip_obs=config.clip_obs,
         epsilon=1e-8,
     )

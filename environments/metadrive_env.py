@@ -39,6 +39,7 @@ from .graphics import configure_graphics_environment, configure_panda3d_graphics
 
 configure_graphics_environment()
 
+from metadrive.component.sensors.lidar import Lidar
 from metadrive.component.sensors.rgb_camera import RGBCamera
 from metadrive.envs.metadrive_env import MetaDriveEnv
 
@@ -46,6 +47,13 @@ from metadrive.envs.metadrive_env import MetaDriveEnv
 # import above; apply DriveMind's override afterwards, before any engine exists.
 configure_panda3d_graphics()
 
+from .expert_observation import (
+    EXPERT_LIDAR_DISTANCE_M,
+    EXPERT_LIDAR_NUM_LASERS,
+    EXPERT_LIDAR_NUM_OTHERS,
+    EXPERT_OBSERVATION_DIM,
+    correct_expert_observation,
+)
 from .navigation import DEFAULT_WAYPOINT_SCALE_M
 from .observation import ObservationBuilder, image_shape_from_config
 from .reward import RewardV2, RewardV2Config
@@ -295,9 +303,61 @@ def _validate_timestep_config(config: Mapping[str, Any]) -> None:
     dt_from_config(config)
 
 
-def _validate_config(config: Mapping[str, Any]) -> None:
-    """Validate a merged DriveMind/MetaDrive config. Raises ValueError, never mutates."""
+def _validate_lidar_state_config(config: Mapping[str, Any]) -> None:
+    """Validate the sensor/vehicle configuration used by observation v4.
+
+    ``LidarStateObservation`` needs MetaDrive's lidar sensor and the vehicle's
+    240-ray / four-other-vehicle lidar configuration.  The 275-d contract is
+    fixed because the released MetaDrive expert weights expect it.
+    """
+    sensors = config.get("sensors")
+    if not isinstance(sensors, Mapping):
+        raise ValueError(f"Config 'sensors' must be a mapping, got {_describe(sensors)}")
+    if "lidar" not in sensors:
+        raise ValueError(
+            "Observation v4 requires a 'lidar' entry in Config 'sensors'."
+        )
+
+    vehicle_config = config.get("vehicle_config")
+    if not isinstance(vehicle_config, Mapping):
+        raise ValueError(
+            f"Config 'vehicle_config' must be a mapping, got {_describe(vehicle_config)}"
+        )
+    lidar = vehicle_config.get("lidar")
+    if not isinstance(lidar, Mapping):
+        raise ValueError(
+            f"Config 'vehicle_config.lidar' must be a mapping, got {_describe(lidar)}"
+        )
+    num_lasers = _require_int(lidar, "num_lasers", 1)
+    num_others = _require_int(lidar, "num_others", 0)
+    _require_real(lidar, "distance", positive=True)
+    if num_lasers != EXPERT_LIDAR_NUM_LASERS or num_others != EXPERT_LIDAR_NUM_OTHERS:
+        raise ValueError(
+            "Observation v4 requires lidar "
+            f"num_lasers={EXPERT_LIDAR_NUM_LASERS}, "
+            f"num_others={EXPERT_LIDAR_NUM_OTHERS}; got "
+            f"{num_lasers}, {num_others}."
+        )
+
+
+def _validate_config(
+    config: Mapping[str, Any],
+    *,
+    allow_no_camera: bool = False,
+) -> None:
+    """Validate a merged DriveMind/MetaDrive config. Raises ValueError, never mutates.
+
+    ``allow_no_camera`` is used only by observation v4, where the policy
+    consumes MetaDrive's raw lidar/state vector and no RGB camera is created.
+    """
+    no_camera = (
+        allow_no_camera
+        and config.get("image_observation") is False
+    )
     for key in _BOOL_KEYS:
+        if key == "image_observation" and no_camera:
+            _require_bool(config, key, None, "")
+            continue
         expected, reason = _REQUIRED_BOOLS.get(key, (None, ""))
         _require_bool(config, key, expected, reason)
 
@@ -314,7 +374,10 @@ def _validate_config(config: Mapping[str, Any]) -> None:
     for key in _SIGNED_REWARD_KEYS:
         _require_real(config, key)
 
-    _validate_camera_config(config)
+    if no_camera:
+        _validate_lidar_state_config(config)
+    else:
+        _validate_camera_config(config)
     _validate_timestep_config(config)
 
     # The wrapper uses the single-agent API (`env.agent`) and a continuous
@@ -353,11 +416,51 @@ class DriveMindEnv(gym.Env):
         lidar_distance_m: float = 50.0,
         speed_governor_mps: Optional[float] = None,
         waypoint_scale_m: float = DEFAULT_WAYPOINT_SCALE_M,
+        expert_observation: bool = False,
     ) -> None:
         super().__init__()
         self._env = None
+        if not isinstance(expert_observation, bool):
+            raise ValueError(
+                "expert_observation must be a bool, got "
+                f"{expert_observation!r}"
+            )
+        if expert_observation and (navigation_observation or lidar_observation):
+            raise ValueError(
+                "expert_observation cannot be combined with "
+                "navigation_observation or lidar_observation"
+            )
+        self._expert_observation = expert_observation
+
+        # Observation v4 replaces the camera entirely with MetaDrive's 275-d
+        # LidarStateObservation.  Force the fixed sensor/vehicle layout before
+        # validation, regardless of camera defaults in _merge_config.
         self._config = _merge_config(config)
-        _validate_config(self._config)
+        if expert_observation:
+            self._config["image_observation"] = False
+            self._config["image_on_cuda"] = False
+            self._config["sensors"] = {"lidar": (Lidar,)}
+            vehicle_config = self._config.setdefault("vehicle_config", {})
+            vehicle_config["lidar"] = {
+                "num_lasers": EXPERT_LIDAR_NUM_LASERS,
+                "distance": EXPERT_LIDAR_DISTANCE_M,
+                "num_others": EXPERT_LIDAR_NUM_OTHERS,
+                "gaussian_noise": 0.0,
+                "dropout_prob": 0.0,
+                "add_others_navi": False,
+            }
+            vehicle_config["side_detector"] = {
+                "num_lasers": 0,
+                "distance": 50,
+            }
+            vehicle_config["lane_line_detector"] = {
+                "num_lasers": 0,
+                "distance": 20,
+            }
+        _validate_config(
+            self._config,
+            allow_no_camera=expert_observation,
+        )
         self._idle_penalty = self._nonnegative_float(
             "idle_penalty", idle_penalty
         )
@@ -452,16 +555,25 @@ class DriveMindEnv(gym.Env):
         self._env = MetaDriveEnv(copy.deepcopy(self._config))
         try:
             self._dt = dt_from_config(getattr(self._env, "config", None), self._config)
-            self._obs = ObservationBuilder(
-                image_shape_from_config(self._config),
-                self._dt,
-                navigation_observation=navigation_observation,
-                lidar_observation=lidar_observation,
-                lidar_num_lasers=self._lidar_num_lasers,
-                lidar_distance_m=self._lidar_distance_m,
-                waypoint_scale_m=waypoint_scale_m,
-            )
-            self.observation_space = self._obs.observation_space
+            if expert_observation:
+                self._obs = None
+                self.observation_space = spaces.Box(
+                    low=0.0,
+                    high=1.0,
+                    shape=(EXPERT_OBSERVATION_DIM,),
+                    dtype=np.float32,
+                )
+            else:
+                self._obs = ObservationBuilder(
+                    image_shape_from_config(self._config),
+                    self._dt,
+                    navigation_observation=navigation_observation,
+                    lidar_observation=lidar_observation,
+                    lidar_num_lasers=self._lidar_num_lasers,
+                    lidar_distance_m=self._lidar_distance_m,
+                    waypoint_scale_m=waypoint_scale_m,
+                )
+                self.observation_space = self._obs.observation_space
         except Exception:
             self.close()
             raise
@@ -481,6 +593,11 @@ class DriveMindEnv(gym.Env):
     def current_scenario_index(self) -> Optional[int]:
         return self._scenario_index
 
+    @property
+    def is_expert_observation(self) -> bool:
+        """Whether this environment exposes the 275-d privileged v4 vector."""
+        return self._expert_observation
+
     # -------------------------------------------------------------- Gymnasium API
     def reset(self, *, seed: Optional[int] = None, options: Optional[dict] = None):
         if self._env is None:
@@ -495,11 +612,14 @@ class DriveMindEnv(gym.Env):
         raw_obs, info = self._reset_metadrive(metadrive_seed)
 
         vehicle = self._get_vehicle()
-        obs = self._obs.reset(
-            raw_obs,
-            vehicle,
-            physics_world=self._physics_world(),
-        )
+        if self._expert_observation:
+            obs = correct_expert_observation(raw_obs)
+        else:
+            obs = self._obs.reset(
+                raw_obs,
+                vehicle,
+                physics_world=self._physics_world(),
+            )
         self._check_action_space_once()
 
         self._scenario_index = index
@@ -530,12 +650,15 @@ class DriveMindEnv(gym.Env):
         raw_obs, reward, terminated, truncated, info = result
 
         vehicle = self._get_vehicle()
-        obs = self._obs.step(
-            raw_obs,
-            vehicle,
-            commanded_action=act,
-            physics_world=self._physics_world(),
-        )
+        if self._expert_observation:
+            obs = correct_expert_observation(raw_obs)
+        else:
+            obs = self._obs.step(
+                raw_obs,
+                vehicle,
+                commanded_action=act,
+                physics_world=self._physics_world(),
+            )
 
         terminated, truncated = bool(terminated), bool(truncated)
         info = dict(info)
