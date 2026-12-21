@@ -95,9 +95,12 @@ class DriveMindFeatureExtractor(BaseFeaturesExtractor):
             self.image_width
         )
 
-        # Convert uint8 [0, 255] -> float32 [0, 1].
-        # This runs on the tensor's current device.
-        image = image.to(dtype=torch.float32).div_(255.0)
+        # SB3's preprocess_obs() has already converted the uint8 image to
+        # float32 in [0, 1].  Do not divide by 255 again: doing so feeds the
+        # CNN values in [0, 1/255] and changes both initialisation and
+        # gradient scale.  Behaviour-cloning code that calls this extractor
+        # directly must perform the /255 conversion itself.
+        image = image.to(dtype=torch.float32)
 
         image_features = self.cnn_encoder(image)
 

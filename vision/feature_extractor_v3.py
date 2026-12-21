@@ -121,7 +121,9 @@ class DriveMindSensorFusionFeatureExtractor(BaseFeaturesExtractor):
             self.image_height,
             self.image_width,
         )
-        image = image.to(dtype=torch.float32).div_(255.0)
+        # SB3's preprocess_obs() already scales uint8 images to [0, 1].
+        # See vision/feature_extractor.py for the rationale.
+        image = image.to(dtype=torch.float32)
 
         image_features = self.cnn_encoder(image)
         telemetry_features = self.telemetry_encoder(telemetry)
