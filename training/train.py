@@ -62,6 +62,10 @@ def _run_heldout_evaluation(
     model_path: Path,
     vecnormalize_path: Path,
     output_dir: Path,
+    *,
+    config_path: Optional[Path] = None,
+    start_seed: Optional[int] = None,
+    episodes: Optional[int] = None,
 ) -> dict:
     """Evaluate with the training renderers stopped.
 
@@ -73,6 +77,15 @@ def _run_heldout_evaluation(
     project_root = Path(__file__).resolve().parent.parent
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    evaluation_start_seed = (
+        config.eval_start_seed if start_seed is None else int(start_seed)
+    )
+    evaluation_episodes = (
+        config.n_eval_episodes if episodes is None else int(episodes)
+    )
+    if config_path is None:
+        config_path = config.checkpoint_dir / "run_config.json"
+
     command = [
         sys.executable,
         "-m",
@@ -81,10 +94,12 @@ def _run_heldout_evaluation(
         str(model_path),
         "--vecnormalize",
         str(vecnormalize_path),
+        "--config-json",
+        str(config_path),
         "--episodes",
-        str(config.n_eval_episodes),
+        str(evaluation_episodes),
         "--start-seed",
-        str(config.eval_start_seed),
+        str(evaluation_start_seed),
         "--train-start-seed",
         str(config.start_seed),
         "--train-num-scenarios",
@@ -172,6 +187,12 @@ def train(config: Optional[TrainingConfig] = None):
         )
 
     config.create_directories()
+
+    config_path = config.save_json()
+    # Keep a second copy next to TensorBoard logs for convenience.
+    config.log_dir.mkdir(parents=True, exist_ok=True)
+    config.save_json(config.log_dir / "run_config.json")
+    print("Effective config snapshot:", config_path)
 
     final_model_path = config.checkpoint_dir / "final_model.zip"
     final_normalization_path = (
@@ -303,31 +324,42 @@ def train(config: Optional[TrainingConfig] = None):
                     config.warm_start_vecnormalize_from,
                 )
 
-            if config.observation_version == "v3":
-                features_extractor_class = DriveMindSensorFusionFeatureExtractor
-            elif config.observation_version == "v2":
-                features_extractor_class = DriveMindNavigationFeatureExtractor
-            elif config.observation_version == "v1":
-                features_extractor_class = DriveMindFeatureExtractor
+            if config.observation_version == "v4":
+                policy = "MlpPolicy"
+                policy_kwargs = {
+                    "activation_fn": torch.nn.Tanh,
+                    "net_arch": {
+                        "pi": config.policy_network,
+                        "vf": config.value_network,
+                    },
+                }
             else:
-                raise ValueError(
-                    "observation_version must be 'v1', 'v2' or 'v3', got "
-                    f"{config.observation_version!r}"
-                )
+                if config.observation_version == "v3":
+                    features_extractor_class = DriveMindSensorFusionFeatureExtractor
+                elif config.observation_version == "v2":
+                    features_extractor_class = DriveMindNavigationFeatureExtractor
+                elif config.observation_version == "v1":
+                    features_extractor_class = DriveMindFeatureExtractor
+                else:
+                    raise ValueError(
+                        "observation_version must be 'v1', 'v2', 'v3' or 'v4', got "
+                        f"{config.observation_version!r}"
+                    )
 
-            policy_kwargs = {
-                "features_extractor_class": features_extractor_class,
-                "features_extractor_kwargs": {
-                    "features_dim": config.features_dim,
-                },
-                "net_arch": {
-                    "pi": config.policy_network,
-                    "vf": config.value_network,
-                },
-            }
+                policy = "MultiInputPolicy"
+                policy_kwargs = {
+                    "features_extractor_class": features_extractor_class,
+                    "features_extractor_kwargs": {
+                        "features_dim": config.features_dim,
+                    },
+                    "net_arch": {
+                        "pi": config.policy_network,
+                        "vf": config.value_network,
+                    },
+                }
 
             model = PPO(
-                policy="MultiInputPolicy",
+                policy=policy,
                 env=env,
 
                 learning_rate=config.learning_rate,
@@ -446,6 +478,7 @@ def train(config: Optional[TrainingConfig] = None):
                 model_path=latest_model_path,
                 vecnormalize_path=latest_normalization_path,
                 output_dir=evaluation_dir,
+                config_path=config_path,
             )
 
             metrics = summary["metrics"]
@@ -522,10 +555,41 @@ def train(config: Optional[TrainingConfig] = None):
 
         if best_score is not None:
             print(
-                "Best held-out result: "
+                "Best validation result: "
                 f"success={best_success_rate:.1%}, "
                 f"route={best_route_completion:.1%}, "
                 f"reward={best_mean_reward:.2f}"
+            )
+
+        final_test_summary = None
+        if config.final_test_enabled:
+            # Final test uses a disjoint seed range and never influences
+            # checkpoint selection.  Stop every training renderer first.
+            if env is not None:
+                env.close()
+                env = None
+            test_dir = config.log_dir / "final_test"
+            print(
+                "\nRunning final held-out test on seed range "
+                f"{config.test_start_seed}.."
+                f"{config.test_start_seed + config.test_episodes - 1}..."
+            )
+            final_test_summary = _run_heldout_evaluation(
+                config,
+                model_path=final_model_path,
+                vecnormalize_path=final_normalization_path,
+                output_dir=test_dir,
+                config_path=config_path,
+                start_seed=config.test_start_seed,
+                episodes=config.test_episodes,
+            )
+            test_metrics = final_test_summary["metrics"]
+            print(
+                "Final test: "
+                f"success={test_metrics['success_rate']}, "
+                f"route={test_metrics['route_completion']['mean']}, "
+                f"collision={test_metrics['collision_rate']}, "
+                f"out_of_road={test_metrics['out_of_road_rate']}"
             )
 
         if config.export_bundle:
@@ -535,13 +599,14 @@ def train(config: Optional[TrainingConfig] = None):
                 vecnormalize_path=final_normalization_path,
                 metadata={
                     "total_timesteps": model.num_timesteps,
-                    "best_eval_reward": (
+                    "best_validation_reward": (
                         best_mean_reward
                         if best_score is not None
                         else None
                     ),
-                    "best_eval_success_rate": best_success_rate,
-                    "best_eval_route_completion": best_route_completion,
+                    "best_validation_success_rate": best_success_rate,
+                    "best_validation_route_completion": best_route_completion,
+                    "final_test_summary": final_test_summary,
                 },
             )
             print("Bundle exported:", bundle_dir)

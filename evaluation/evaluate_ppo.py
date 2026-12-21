@@ -42,6 +42,7 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
 from environments import DriveMindEnv
+from environments.expert_observation import EXPERT_OBSERVATION_DIM
 from training.config import TrainingConfig
 from training_env import make_env
 from vision.contract import (
@@ -100,6 +101,16 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         help="Path to the saved VecNormalize statistics (.pkl).",
     )
     parser.add_argument(
+        "--config-json",
+        type=Path,
+        default=None,
+        help=(
+            "Optional run_config.json snapshot written during training. "
+            "Restores reward coefficients, lidar/waypoint settings and speed "
+            "governor so evaluation uses the exact training configuration."
+        ),
+    )
+    parser.add_argument(
         "--episodes",
         type=int,
         default=100,
@@ -117,13 +128,13 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--train-start-seed",
         type=int,
-        default=TRAIN_START_SEED,
+        default=None,
         help="First seed used during training, for overlap validation.",
     )
     parser.add_argument(
         "--train-num-scenarios",
         type=int,
-        default=TRAIN_NUM_SCENARIOS,
+        default=None,
         help="Number of scenarios used during training, for overlap validation.",
     )
     parser.add_argument(
@@ -218,23 +229,29 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--horizon",
         type=int,
-        default=1000,
+        default=None,
         help=(
-            "MetaDrive episode horizon in agent decisions. Use the same value "
-            "as training so success and timeout rates are comparable."
+            "MetaDrive episode horizon in agent decisions. Defaults to the "
+            "value in --config-json (or TrainingConfig().horizon)."
         ),
     )
     parser.add_argument(
         "--observation-version",
-        choices=("v1", "v2", "v3"),
-        default="v1",
-        help="Observation contract used by the checkpoint (default: v1).",
+        choices=("v1", "v2", "v3", "v4"),
+        default=None,
+        help=(
+            "Observation contract used by the checkpoint. Defaults to "
+            "--config-json or v1."
+        ),
     )
     parser.add_argument(
         "--reward-version",
         choices=("legacy", "v2"),
-        default="legacy",
-        help="Reward version used when building the evaluation environment.",
+        default=None,
+        help=(
+            "Reward version used when building the evaluation environment. "
+            "Defaults to --config-json or legacy."
+        ),
     )
     parser.add_argument(
         "--output-dir",
@@ -252,6 +269,39 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     )
 
     args = parser.parse_args(argv)
+
+    # Restore the effective training config snapshot (if supplied) before
+    # validating defaults.  Explicit CLI flags still take precedence.
+    base_config = (
+        TrainingConfig.load_json(args.config_json)
+        if args.config_json is not None
+        else TrainingConfig()
+    )
+    if args.horizon is None:
+        args.horizon = int(base_config.horizon)
+    if args.observation_version is None:
+        args.observation_version = base_config.observation_version
+    if args.reward_version is None:
+        args.reward_version = base_config.reward_version
+    if args.train_start_seed is None:
+        args.train_start_seed = int(base_config.start_seed)
+    if args.train_num_scenarios is None:
+        args.train_num_scenarios = int(base_config.num_scenarios)
+    if args.config_json is not None and args.speed_governor_mps is None:
+        args.speed_governor_mps = base_config.eval_speed_governor_mps
+    args.base_config = base_config
+
+    if args.observation_version not in ("v1", "v2", "v3", "v4"):
+        parser.error(
+            f"unsupported observation version {args.observation_version!r}"
+        )
+    if args.reward_version not in ("legacy", "v2"):
+        parser.error(f"unsupported reward version {args.reward_version!r}")
+    if args.observation_version == "v4" and args.steering_assist_weight > 0.0:
+        parser.error(
+            "--steering-assist-weight is not supported for observation v4 "
+            "(the 275-d vector has no navigation observation key)."
+        )
 
     if args.episodes < 1:
         parser.error("--episodes must be >= 1")
@@ -426,6 +476,14 @@ def ranges_overlap(
     return not (a[1] < b[0] or b[1] < a[0])
 
 
+def observation_speed_mps(raw_env: DriveMindEnv, obs: Any) -> float:
+    """Return ego speed in m/s for either Dict telemetry or v4 observations."""
+    if isinstance(obs, Mapping) and "telemetry" in obs:
+        return float(obs["telemetry"][0])
+    vehicle = raw_env._get_vehicle()
+    return float(vehicle.speed)
+
+
 def describe_space(space: spaces.Space) -> str:
     if isinstance(space, spaces.Dict):
         return ", ".join(
@@ -474,6 +532,28 @@ def check_space_compatibility(
 
 def validate_observation(env: DriveMindEnv, obs: Mapping[str, Any]) -> None:
     """Check the evaluation observation against the agreed contract."""
+    if isinstance(env.observation_space, spaces.Box):
+        if not isinstance(obs, np.ndarray):
+            raise TypeError(
+                f"Observation must be a NumPy array for v4, got {type(obs).__name__}."
+            )
+        if obs.shape != (EXPERT_OBSERVATION_DIM,):
+            raise ValueError(
+                f"Unexpected v4 observation shape: {obs.shape}; "
+                f"expected ({EXPERT_OBSERVATION_DIM},)."
+            )
+        if obs.dtype != np.float32:
+            raise ValueError(f"Unexpected v4 observation dtype: {obs.dtype}.")
+        if not np.all(np.isfinite(obs)):
+            raise ValueError("v4 observation contains non-finite values.")
+        if float(obs.min()) < 0.0 or float(obs.max()) > 1.0:
+            raise ValueError("v4 observation values are outside [0, 1].")
+        if not env.observation_space.contains(obs):
+            raise ValueError(
+                "Observation is not contained in the environment observation space."
+            )
+        return
+
     if not isinstance(obs, Mapping):
         raise TypeError(f"Observation must be a mapping, got {type(obs).__name__}.")
 
@@ -791,16 +871,20 @@ def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
     output_dir = args.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Keep the evaluation environment identical to training apart from the
-    # deliberately held-out seed range and the number of scenarios.
+    # Keep the evaluation environment identical to training: restore the
+    # effective training config snapshot (reward coefficients, lidar/waypoint
+    # settings, speed governor, horizon, observation version) and only change
+    # the seed range and worker count for evaluation.
+    base_config = getattr(args, "base_config", TrainingConfig())
     config = replace(
-        TrainingConfig(),
+        base_config,
         num_envs=1,
         start_seed=args.start_seed,
         num_scenarios=args.episodes,
         horizon=args.horizon,
         observation_version=args.observation_version,
         reward_version=args.reward_version,
+        map_region_size=base_config.eval_map_region_size,
     )
 
     venv: Optional[DummyVecEnv] = None
@@ -853,24 +937,39 @@ def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
         }
 
         if vec_normalize.norm_obs:
-            if not isinstance(vec_normalize.obs_rms, dict):
-                raise ValueError(
-                    "Saved VecNormalize does not contain per-key observation statistics."
-                )
-            if set(vec_normalize.obs_rms) != {"telemetry"}:
-                raise ValueError(
-                    "Saved VecNormalize statistics are incompatible: expected only "
-                    f"'telemetry', got {sorted(vec_normalize.obs_rms)}."
-                )
-            if vec_normalize.norm_obs_keys != ["telemetry"]:
-                raise ValueError(
-                    "Saved VecNormalize norm_obs_keys are incompatible: expected "
-                    f"['telemetry'], got {vec_normalize.norm_obs_keys}."
-                )
-            obs_rms_counts_before = {
-                key: float(rms.count)
-                for key, rms in vec_normalize.obs_rms.items()
-            }
+            if args.observation_version == "v4":
+                if isinstance(vec_normalize.obs_rms, dict):
+                    raise ValueError(
+                        "v4 VecNormalize statistics must be a single Box "
+                        "RunningMeanStd, got a dict."
+                    )
+                if vec_normalize.norm_obs_keys is not None:
+                    raise ValueError(
+                        "v4 VecNormalize norm_obs_keys must be None, got "
+                        f"{vec_normalize.norm_obs_keys!r}."
+                    )
+                obs_rms_counts_before = {
+                    "box": float(vec_normalize.obs_rms.count)
+                }
+            else:
+                if not isinstance(vec_normalize.obs_rms, dict):
+                    raise ValueError(
+                        "Saved VecNormalize does not contain per-key observation statistics."
+                    )
+                if set(vec_normalize.obs_rms) != {"telemetry"}:
+                    raise ValueError(
+                        "Saved VecNormalize statistics are incompatible: expected only "
+                        f"'telemetry', got {sorted(vec_normalize.obs_rms)}."
+                    )
+                if vec_normalize.norm_obs_keys != ["telemetry"]:
+                    raise ValueError(
+                        "Saved VecNormalize norm_obs_keys are incompatible: expected "
+                        f"['telemetry'], got {vec_normalize.norm_obs_keys}."
+                    )
+                obs_rms_counts_before = {
+                    key: float(rms.count)
+                    for key, rms in vec_normalize.obs_rms.items()
+                }
 
         model = PPO.load(str(args.model), device=device)
         model.policy.set_training_mode(False)
@@ -925,7 +1024,7 @@ def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
                     f"got {info.get('drivemind_scenario_index')}."
                 )
 
-            speeds = [float(obs["telemetry"][0])]
+            speeds = [observation_speed_mps(raw_env, obs)]
             episode_reward = 0.0
             steps = 0
             terminated = False
@@ -952,6 +1051,7 @@ def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
                     raise RuntimeError(
                         f"Model returned action shape {action.shape}, expected (2,)."
                     )
+                action = np.clip(action, -1.0, 1.0)
 
                 if args.steering_assist_weight > 0.0:
                     assist = waypoint_steering(
@@ -964,7 +1064,7 @@ def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
                 if args.speed_governor_mps is not None:
                     action = apply_speed_governor(
                         action,
-                        speed_mps=float(obs["telemetry"][0]),
+                        speed_mps=observation_speed_mps(raw_env, obs),
                         cap_mps=float(args.speed_governor_mps),
                     )
 
@@ -980,7 +1080,7 @@ def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
                     action = apply_aeb(
                         action,
                         front_distance_m=front_distance,
-                        speed_mps=float(obs["telemetry"][0]),
+                        speed_mps=observation_speed_mps(raw_env, obs),
                         distance_m=float(args.aeb_distance_m),
                         ttc_s=float(args.aeb_ttc_s),
                         brake_throttle=float(args.aeb_brake_throttle),
@@ -991,7 +1091,7 @@ def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
 
                 steps += 1
                 episode_reward += float(reward)
-                speeds.append(float(obs["telemetry"][0]))
+                speeds.append(observation_speed_mps(raw_env, obs))
                 last_info = info
 
                 any_success = merge_bool(any_success, info.get("arrive_dest"))
@@ -1048,10 +1148,15 @@ def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
             )
 
         if vec_normalize.norm_obs:
-            obs_rms_counts_after = {
-                key: float(rms.count)
-                for key, rms in vec_normalize.obs_rms.items()
-            }
+            if args.observation_version == "v4":
+                obs_rms_counts_after = {
+                    "box": float(vec_normalize.obs_rms.count)
+                }
+            else:
+                obs_rms_counts_after = {
+                    key: float(rms.count)
+                    for key, rms in vec_normalize.obs_rms.items()
+                }
             if obs_rms_counts_after != obs_rms_counts_before:
                 raise RuntimeError(
                     "VecNormalize observation statistics changed during "
@@ -1157,24 +1262,33 @@ def build_summary(
             "horizon": args.horizon,
             "observation_version": args.observation_version,
             "reward_version": args.reward_version,
-            "observation_contract": {
-                "image": f"{PPO_IMAGE_SHAPE} uint8 [0, 255]",
-                "telemetry": (
-                    f"({PPO_TELEMETRY_DIM_V2},) float32"
-                    if args.observation_version in ("v2", "v3")
-                    else f"({PPO_TELEMETRY_DIM},) float32"
-                ),
-                **(
-                    {"navigation": f"{PPO_NAVIGATION_SHAPE} float32"}
-                    if args.observation_version in ("v2", "v3")
-                    else {}
-                ),
-                **(
-                    {"lidar": f"{PPO_LIDAR_SHAPE} float32 [0, 1]"}
-                    if args.observation_version == "v3"
-                    else {}
-                ),
-            },
+            "observation_contract": (
+                {
+                    "observation": (
+                        f"metadrive_lidar_state ({EXPERT_OBSERVATION_DIM},) "
+                        "float32 [0, 1] (obs_correction applied)"
+                    )
+                }
+                if args.observation_version == "v4"
+                else {
+                    "image": f"{PPO_IMAGE_SHAPE} uint8 [0, 255]",
+                    "telemetry": (
+                        f"({PPO_TELEMETRY_DIM_V2},) float32"
+                        if args.observation_version in ("v2", "v3")
+                        else f"({PPO_TELEMETRY_DIM},) float32"
+                    ),
+                    **(
+                        {"navigation": f"{PPO_NAVIGATION_SHAPE} float32"}
+                        if args.observation_version in ("v2", "v3")
+                        else {}
+                    ),
+                    **(
+                        {"lidar": f"{PPO_LIDAR_SHAPE} float32 [0, 1]"}
+                        if args.observation_version == "v3"
+                        else {}
+                    ),
+                }
+            ),
             "action_contract": "(2,) float32 in [-1, 1]",
             "vecnormalize": dict(vecnormalize_metadata),
         },

@@ -48,9 +48,9 @@ class RewardV2Config:
     preventing necessary turns.
     """
 
-    target_speed_kmh: float = 35.0
-    min_speed_kmh: float = 15.0
-    safe_speed_kmh: float = 50.0
+    target_speed_kmh: float = 23.0
+    min_speed_kmh: float = 12.0
+    safe_speed_kmh: float = 30.0
 
     progress_weight: float = 0.50
     time_penalty: float = 0.02

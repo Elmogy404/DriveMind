@@ -10,9 +10,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+from environments.expert_observation import EXPERT_OBSERVATION_DIM
 from training.config import TrainingConfig
 from vision.contract import (
     PPO_IMAGE_SHAPE,
+    PPO_LIDAR_SHAPE,
     PPO_NAVIGATION_SHAPE,
     PPO_TELEMETRY_DIM,
     PPO_TELEMETRY_DIM_V2,
@@ -75,6 +77,36 @@ def export_bundle(
     shutil.copy2(model_path, bundle_model)
     shutil.copy2(vecnormalize_path, bundle_vecnormalize)
 
+    if config.observation_version == "v4":
+        observation_contract: dict[str, Any] = {
+            "observation": "metadrive_lidar_state_275",
+            "shape": [EXPERT_OBSERVATION_DIM],
+            "dtype": "float32",
+            "range": [0.0, 1.0],
+        }
+    else:
+        uses_waypoints = config.observation_version in ("v2", "v3")
+        observation_contract = {
+            "image_shape": list(PPO_IMAGE_SHAPE),
+            "image_dtype": "uint8",
+            "image_range": [0, 255],
+            "telemetry_dim": (
+                PPO_TELEMETRY_DIM_V2
+                if uses_waypoints
+                else PPO_TELEMETRY_DIM
+            ),
+            **(
+                {"navigation_shape": list(PPO_NAVIGATION_SHAPE)}
+                if uses_waypoints
+                else {}
+            ),
+            **(
+                {"lidar_shape": list(PPO_LIDAR_SHAPE)}
+                if config.observation_version == "v3"
+                else {}
+            ),
+        }
+
     info: dict[str, Any] = {
         "experiment_name": config.experiment_name,
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -90,25 +122,14 @@ def export_bundle(
         "eval_frequency": config.eval_frequency,
         "n_eval_episodes": config.n_eval_episodes,
         "eval_start_seed": config.eval_start_seed,
+        "test_start_seed": config.test_start_seed,
+        "test_episodes": config.test_episodes,
         "eval_map_region_size": config.eval_map_region_size,
         "observation_version": config.observation_version,
         "reward_version": config.reward_version,
         "waypoint_scale_m": config.waypoint_scale_m,
-        "observation_contract": {
-            "image_shape": list(PPO_IMAGE_SHAPE),
-            "image_dtype": "uint8",
-            "image_range": [0, 255],
-            "telemetry_dim": (
-                PPO_TELEMETRY_DIM_V2
-                if config.observation_version == "v2"
-                else PPO_TELEMETRY_DIM
-            ),
-            **(
-                {"navigation_shape": list(PPO_NAVIGATION_SHAPE)}
-                if config.observation_version == "v2"
-                else {}
-            ),
-        },
+        "observation_contract": observation_contract,
+        "run_config": config.to_dict(),
         "source": {
             "model": str(model_path.resolve()),
             "vecnormalize": str(vecnormalize_path.resolve()),
@@ -125,6 +146,10 @@ def export_bundle(
     if metadata:
         info.update(metadata)
 
+    (output_dir / "run_config.json").write_text(
+        json.dumps(config.to_dict(), indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
     (output_dir / "metadata.json").write_text(
         json.dumps(info, indent=2) + "\n",
         encoding="utf-8",

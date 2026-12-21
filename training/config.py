@@ -1,6 +1,7 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Optional
+from typing import Any, Mapping, Optional
+import json
 
 
 @dataclass
@@ -18,7 +19,10 @@ class TrainingConfig:
     # start with different input statistics.
     warm_start_vecnormalize_from: Optional[Path] = None
     # "v1" is the legacy image + 6-value telemetry contract.  "v2" adds three
-    # local route waypoints and a dedicated navigation encoder.
+    # local route waypoints and a dedicated navigation encoder.  "v3" adds a
+    # compact 60-ray lidar branch.  "v4" is the privileged 275-d MetaDrive
+    # LidarStateObservation vector (240 lidar + state + navigation + other
+    # vehicles) used by the learned lidar/state student.
     observation_version: str = "v1"
     # "legacy" preserves the original DriveMind/MetaDrive shaping.  "v2"
     # replaces dense driving/speed terms with component-based shaping.
@@ -55,15 +59,18 @@ class TrainingConfig:
     # speeds between the minimum and target earn a bonus that peaks at the
     # target. There is intentionally no penalty above the target, so faster
     # driving is not suppressed.
-    speed_min_kmh: float = 15.0
-    speed_target_kmh: float = 35.0
+    speed_min_kmh: float = 12.0
+    speed_target_kmh: float = 23.0
     speed_target_reward: float = 0.2
     speed_min_penalty: float = 0.05
 
     # Reward v2.  These values are used only when reward_version == "v2".
-    reward_target_speed_kmh: float = 35.0
-    reward_min_speed_kmh: float = 15.0
-    reward_safe_speed_kmh: float = 50.0
+    # Urban deployment uses a 23 km/h target and a 30 km/h safety ceiling;
+    # progress saturates at the target and speeding above the safety ceiling
+    # is penalized, so the agent has no incentive to exceed it.
+    reward_target_speed_kmh: float = 23.0
+    reward_min_speed_kmh: float = 12.0
+    reward_safe_speed_kmh: float = 30.0
     reward_progress_weight: float = 0.50
     reward_time_penalty: float = 0.02
     reward_lane_penalty: float = 0.05
@@ -124,7 +131,12 @@ class TrainingConfig:
     eval_enabled: bool = True
     eval_frequency: int = 50_000
     n_eval_episodes: int = 10
+    # Validation seeds used for checkpoint selection during training.  Final
+    # held-out test seeds are disjoint from both training and validation.
     eval_start_seed: int = 100_000
+    test_start_seed: int = 200_000
+    test_episodes: int = 100
+    final_test_enabled: bool = True
     # Evaluate on the same map size as training. The eval worker is created
     # only for the duration of an evaluation, so the memory cost is transient.
     eval_map_region_size: int = 1024
@@ -152,10 +164,67 @@ class TrainingConfig:
     def bundles_dir(self):
         return self.project_dir / "bundles"
 
+    @property
+    def run_config_path(self):
+        return self.checkpoint_dir / "run_config.json"
+
     def create_directories(self):
         self.checkpoint_dir.mkdir(parents=True, exist_ok=True)
         self.tensorboard_dir.mkdir(parents=True, exist_ok=True)
         self.bundles_dir.mkdir(parents=True, exist_ok=True)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable snapshot of every effective setting."""
+        payload: dict[str, Any] = {}
+        for item in fields(self):
+            value = getattr(self, item.name)
+            if isinstance(value, Path):
+                value = str(value)
+            payload[item.name] = value
+        return payload
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> "TrainingConfig":
+        """Build a config from :meth:`to_dict` output.
+
+        Unknown keys are ignored so a snapshot written by a slightly newer
+        version remains loadable.  Path-valued fields are converted back to
+        ``Path`` objects.
+        """
+        if not isinstance(payload, Mapping):
+            raise TypeError(
+                f"TrainingConfig payload must be a mapping, got {type(payload).__name__}"
+            )
+        known = {item.name for item in fields(cls)}
+        path_fields = {
+            "warm_start_from",
+            "warm_start_vecnormalize_from",
+            "project_dir",
+        }
+        values: dict[str, Any] = {}
+        for key, value in payload.items():
+            if key not in known:
+                continue
+            if key in path_fields and value is not None:
+                value = Path(value)
+            values[key] = value
+        return cls(**values)
+
+    def save_json(self, path: Optional[Path] = None) -> Path:
+        """Write the effective config snapshot to ``run_config.json``."""
+        target = Path(path) if path is not None else self.run_config_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        return target
+
+    @classmethod
+    def load_json(cls, path: Path) -> "TrainingConfig":
+        return cls.from_dict(
+            json.loads(Path(path).read_text(encoding="utf-8"))
+        )
 
 
 if __name__ == "__main__":

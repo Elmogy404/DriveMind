@@ -211,55 +211,66 @@ def main() -> None:
     }
 
     final_loss = float("nan")
-    for epoch in range(1, args.epochs + 1):
-        permutation = np.random.permutation(total)
-        losses = []
-        for start in range(0, total, args.batch_size):
-            indices = permutation[start : start + args.batch_size]
-            index = torch.from_numpy(indices)
-            observations = {
-                "image": tensors["image"][index].to(device),
-                "telemetry": tensors["telemetry"][index].to(device),
-                "navigation": tensors["navigation"][index].to(device),
-                "lidar": tensors["lidar"][index].to(device),
-            }
-            target = tensors["action"][index].to(device)
-            features = policy.extract_features(observations)
-            latent_pi = policy.mlp_extractor.forward_actor(features)
-            predicted = policy.action_net(latent_pi)
-            loss = F.mse_loss(predicted, target)
-            optimizer.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(policy.parameters(), 0.5)
-            optimizer.step()
-            losses.append(float(loss.detach().cpu()))
-        final_loss = float(np.mean(losses))
-        print(
-            f"epoch {epoch}/{args.epochs} "
-            f"mse={final_loss:.6f} "
-            f"batch_mse={np.mean(losses):.6f}",
-            flush=True,
-        )
-        model.save(str(args.output_dir / "bc_model_latest.zip"))
-
     model_path = args.output_dir / "bc_model.zip"
-    model.save(str(model_path))
-    summary = {
-        "episodes": len(metadata),
-        "steps": total,
-        "successful_episodes": successes,
-        "epochs": args.epochs,
-        "batch_size": args.batch_size,
-        "learning_rate": args.learning_rate,
-        "final_mse": final_loss,
-        "model": str(model_path),
-        "vecnormalize": str(vecnormalize_path),
-        "demonstrations": metadata,
-    }
-    with open(args.output_dir / "bc_summary.json", "w") as handle:
-        json.dump(summary, handle, indent=2)
-    print(f"Saved {model_path} and {vecnormalize_path}")
-    print(f"Summary: {args.output_dir / 'bc_summary.json'}")
+    try:
+        for epoch in range(1, args.epochs + 1):
+            permutation = np.random.permutation(total)
+            losses = []
+            for start in range(0, total, args.batch_size):
+                indices = permutation[start : start + args.batch_size]
+                index = torch.from_numpy(indices)
+                # The feature extractors expect images already scaled to
+                # [0, 1] (SB3 preprocess_obs does this during PPO).  Direct
+                # behaviour-cloning calls must perform the /255 conversion on
+                # each batch; converting the whole dataset would use multiple
+                # gigabytes of RAM.
+                image = tensors["image"][index].to(
+                    device=device, dtype=torch.float32
+                ).div_(255.0)
+                observations = {
+                    "image": image,
+                    "telemetry": tensors["telemetry"][index].to(device),
+                    "navigation": tensors["navigation"][index].to(device),
+                    "lidar": tensors["lidar"][index].to(device),
+                }
+                target = tensors["action"][index].to(device)
+                features = policy.extract_features(observations)
+                latent_pi = policy.mlp_extractor.forward_actor(features)
+                predicted = policy.action_net(latent_pi)
+                loss = F.mse_loss(predicted, target)
+                optimizer.zero_grad(set_to_none=True)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(policy.parameters(), 0.5)
+                optimizer.step()
+                losses.append(float(loss.detach().cpu()))
+            final_loss = float(np.mean(losses))
+            print(
+                f"epoch {epoch}/{args.epochs} "
+                f"mse={final_loss:.6f} "
+                f"batch_mse={np.mean(losses):.6f}",
+                flush=True,
+            )
+            model.save(str(args.output_dir / "bc_model_latest.zip"))
+    finally:
+        # Always publish the final model and summary, even if training is
+        # interrupted after one or more epochs.
+        model.save(str(model_path))
+        summary = {
+            "episodes": len(metadata),
+            "steps": total,
+            "successful_episodes": successes,
+            "epochs": args.epochs,
+            "batch_size": args.batch_size,
+            "learning_rate": args.learning_rate,
+            "final_mse": final_loss,
+            "model": str(model_path),
+            "vecnormalize": str(vecnormalize_path),
+            "demonstrations": metadata,
+        }
+        with open(args.output_dir / "bc_summary.json", "w") as handle:
+            json.dump(summary, handle, indent=2)
+        print(f"Saved {model_path} and {vecnormalize_path}")
+        print(f"Summary: {args.output_dir / 'bc_summary.json'}")
 
 
 if __name__ == "__main__":

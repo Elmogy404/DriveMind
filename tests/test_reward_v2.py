@@ -60,7 +60,7 @@ def test_progress_is_zero_without_route_delta():
 
 
 def test_progress_saturates_at_target_speed():
-    target_mps = 35.0 / 3.6
+    target_mps = RewardV2Config().target_speed_kmh / 3.6
     at_target = compute_dense(route_delta=target_mps * 0.1 / 100.0)
     above_target = compute_dense(route_delta=2.0 * target_mps * 0.1 / 100.0)
 
