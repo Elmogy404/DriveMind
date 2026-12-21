@@ -351,27 +351,39 @@ def front_lidar_distance_m(
     half_angle_deg: float,
     perceive_distance_m: float,
 ) -> float:
-    """Return the closest front-facing lidar hit in metres, or ``inf``."""
+    """Return the closest front-facing lidar hit in metres, or ``inf``.
 
-    try:
-        vehicle = raw_env._env.agent
-        cloud, _ = vehicle.lidar.perceive(
-            vehicle,
-            raw_env._env.engine.physics_world,
-            num_lasers=num_lasers,
-            distance=perceive_distance_m,
-        )
-        points = np.asarray(cloud, dtype=np.float64).reshape(-1)
-        if points.size == 0:
-            return float("inf")
-        half = min(
-            points.size // 2,
-            max(1, int(round(points.size * half_angle_deg / 360.0))),
-        )
-        front = np.concatenate([points[: half + 1], points[-half:]])
-        return float(front.min()) * perceive_distance_m
-    except (AttributeError, IndexError, TypeError, ValueError):
+    Failures are raised instead of being converted to ``inf``.  The old
+    implementation passed the ``PhysicsWorld`` wrapper to ``Lidar.perceive``
+    and swallowed the resulting ``AttributeError``, so AEB silently never
+    braked.  If AEB is requested, a broken sensor must be visible.
+    """
+
+    vehicle = getattr(getattr(raw_env, "_env", None), "agent", None)
+    if vehicle is None:
+        raise RuntimeError("AEB requires a reset MetaDrive environment.")
+    lidar = getattr(vehicle, "lidar", None)
+    if lidar is None:
+        raise RuntimeError("AEB requires MetaDrive's lidar sensor.")
+    physics_world = raw_env._physics_world()
+    if physics_world is None:
+        raise RuntimeError("AEB could not read MetaDrive's physics world.")
+
+    cloud, _ = lidar.perceive(
+        vehicle,
+        physics_world,
+        num_lasers=num_lasers,
+        distance=perceive_distance_m,
+    )
+    points = np.asarray(cloud, dtype=np.float64).reshape(-1)
+    if points.size == 0:
         return float("inf")
+    half = min(
+        points.size // 2,
+        max(1, int(round(points.size * half_angle_deg / 360.0))),
+    )
+    front = np.concatenate([points[: half + 1], points[-half:]])
+    return float(front.min()) * perceive_distance_m
 
 
 def apply_aeb(

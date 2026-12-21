@@ -736,9 +736,17 @@ class DriveMindEnv(gym.Env):
         return vehicle
 
     def _physics_world(self) -> Any:
-        """Return MetaDrive's physics world for direct lidar queries."""
+        """Return MetaDrive's dynamic physics world for direct lidar queries.
+
+        ``engine.physics_world`` is a ``PhysicsWorld`` wrapper whose
+        ``rayTestClosest`` lives on ``dynamic_world``.  Passing the wrapper to
+        ``Lidar.perceive`` raises ``AttributeError``.  Unwrap it here so every
+        consumer (observation, AEB, diagnostics) gets the object the sensor
+        actually expects.
+        """
         engine = getattr(self._env, "engine", None)
-        return getattr(engine, "physics_world", None)
+        world = getattr(engine, "physics_world", None)
+        return getattr(world, "dynamic_world", world)
 
     def _apply_speed_governor(self, action: np.ndarray) -> np.ndarray:
         """Cap speed during training so the policy sees its deployment regime."""
