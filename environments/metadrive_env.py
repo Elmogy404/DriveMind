@@ -57,6 +57,8 @@ from .expert_observation import (
 from .navigation import DEFAULT_WAYPOINT_SCALE_M
 from .observation import ObservationBuilder, image_shape_from_config
 from .reward import RewardV2, RewardV2Config
+from .reward_v3 import RewardV3, RewardV3Config
+from .rl_observation import extract_traffic_light
 from .telemetry import dt_from_config
 
 
@@ -410,6 +412,7 @@ class DriveMindEnv(gym.Env):
         speed_min_penalty: float = 0.0,
         reward_version: str = "legacy",
         reward_config: Optional[RewardV2Config] = None,
+        reward_v3_config: Optional[RewardV3Config] = None,
         navigation_observation: bool = False,
         lidar_observation: bool = False,
         lidar_num_lasers: int = 60,
@@ -490,9 +493,9 @@ class DriveMindEnv(gym.Env):
 
         if not isinstance(reward_version, str):
             raise ValueError(f"reward_version must be a string, got {reward_version!r}")
-        if reward_version not in ("legacy", "v2"):
+        if reward_version not in ("legacy", "v2", "v3"):
             raise ValueError(
-                f"reward_version must be 'legacy' or 'v2', got {reward_version!r}"
+                f"reward_version must be 'legacy', 'v2' or 'v3', got {reward_version!r}"
             )
         if not isinstance(navigation_observation, bool):
             raise ValueError(
@@ -524,6 +527,9 @@ class DriveMindEnv(gym.Env):
         self._reward_version = reward_version
         self._reward_v2 = (
             RewardV2(reward_config) if reward_version == "v2" else None
+        )
+        self._reward_v3 = (
+            RewardV3(reward_v3_config) if reward_version == "v3" else None
         )
         self._navigation_observation = navigation_observation
         self._lidar_observation = lidar_observation
@@ -662,7 +668,14 @@ class DriveMindEnv(gym.Env):
 
         terminated, truncated = bool(terminated), bool(truncated)
         info = dict(info)
-        if self._reward_v2 is not None:
+        if self._reward_v3 is not None:
+            reward = self._step_reward_v3(
+                vehicle=vehicle,
+                action=act,
+                info=info,
+                terminated=terminated,
+            )
+        elif self._reward_v2 is not None:
             reward = self._step_reward_v2(
                 vehicle=vehicle,
                 action=act,
@@ -753,6 +766,68 @@ class DriveMindEnv(gym.Env):
             self._last_route_completion = route_now
         info.update(breakdown.as_info())
         return breakdown.total
+
+    def _step_reward_v3(
+        self,
+        *,
+        vehicle: Any,
+        action: np.ndarray,
+        info: dict[str, Any],
+        terminated: bool,
+    ) -> float:
+        """Compute RewardV3 and expose its component breakdown in info."""
+        route_now = self._route_completion(info)
+        lateral, lane_width = self._lateral_info(vehicle)
+        heading_error = self._heading_error(vehicle)
+        max_speed_kmh = float(getattr(vehicle, "max_speed_km_h", 80.0) or 80.0)
+        steering_delta = abs(float(action[0]) - self._prev_steering_action)
+        navigation = getattr(vehicle, "navigation", None)
+        total_length_m = getattr(navigation, "total_length", None)
+        traffic_light = extract_traffic_light(self, vehicle)
+        red = bool(float(traffic_light[0]) > 0.5)
+        violation = bool(
+            info.get("red_light_violation")
+            or info.get("traffic_light_violation")
+        )
+        breakdown = self._reward_v3.compute(
+            info=info,
+            speed_mps=float(vehicle.speed),
+            route_completion=route_now,
+            previous_route_completion=self._last_route_completion,
+            total_length_m=total_length_m,
+            lateral_m=lateral,
+            lane_width_m=lane_width,
+            heading_error_rad=heading_error,
+            steering_delta=steering_delta,
+            traffic_light_red=red,
+            traffic_light_violation=violation,
+            dt=self._dt,
+            terminated=terminated,
+        )
+        self._prev_steering_action = float(action[0])
+        if route_now is not None:
+            self._last_route_completion = route_now
+        info.update(breakdown.as_info())
+        info["traffic_light_red"] = red
+        return breakdown.total
+
+    @staticmethod
+    def _heading_error(vehicle: Any) -> Optional[float]:
+        try:
+            lanes = vehicle.navigation.current_ref_lanes
+            lane_number = 0
+            lane_index = getattr(vehicle, "lane_index", None)
+            if isinstance(lane_index, (tuple, list)) and len(lane_index) >= 3:
+                lane_number = max(0, int(lane_index[2]))
+            lane = lanes[min(lane_number, len(lanes) - 1)]
+            long, _lateral = lane.local_coordinates(vehicle.position)
+            lane_heading = float(lane.heading_theta_at(float(long) + 1.0))
+            error = (float(vehicle.heading_theta) - lane_heading + math.pi) % (
+                2.0 * math.pi
+            ) - math.pi
+            return error if math.isfinite(error) else None
+        except (AttributeError, IndexError, TypeError, ValueError):
+            return None
 
     @staticmethod
     def _lateral_info(vehicle: Any) -> tuple[Optional[float], Optional[float]]:

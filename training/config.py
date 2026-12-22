@@ -22,8 +22,11 @@ class TrainingConfig:
     # local route waypoints and a dedicated navigation encoder.  "v3" adds a
     # compact 60-ray lidar branch.  "v4" is the privileged 275-d MetaDrive
     # LidarStateObservation vector (240 lidar + state + navigation + other
-    # vehicles) used by the learned lidar/state student.
+    # vehicles) used by the learned lidar/state student.  "v5" is the pure-RL
+    # front-camera + VAE + GPS/IMU + traffic-light + 15-waypoint contract.
     observation_version: str = "v1"
+    # Optional VAE checkpoint used by observation v5.
+    vae_checkpoint: Optional[Path] = None
     # "legacy" preserves the original DriveMind/MetaDrive shaping.  "v2"
     # replaces dense driving/speed terms with component-based shaping.
     reward_version: str = "legacy"
@@ -83,6 +86,26 @@ class TrainingConfig:
     reward_crash_vehicle_penalty: float = 30.0
     reward_crash_object_penalty: float = 30.0
     reward_crash_sidewalk_penalty: float = 10.0
+
+    # Reward v3 (pure-RL camera/sensor campaign).  Used when reward_version == "v3".
+    reward_v3_target_speed_kmh: float = 25.0
+    reward_v3_min_speed_kmh: float = 20.0
+    reward_v3_max_speed_kmh: float = 35.0
+    reward_v3_progress_weight: float = 0.50
+    reward_v3_speed_reward: float = 0.10
+    reward_v3_time_penalty: float = 0.01
+    reward_v3_lane_penalty: float = 0.10
+    reward_v3_heading_penalty: float = 0.10
+    reward_v3_stop_penalty: float = 0.20
+    reward_v3_overspeed_penalty: float = 0.30
+    reward_v3_steering_smoothness_penalty: float = 0.02
+    reward_v3_steering_deadband: float = 0.05
+    reward_v3_red_light_penalty: float = 20.0
+    reward_v3_success_bonus: float = 100.0
+    reward_v3_out_of_road_penalty: float = 20.0
+    reward_v3_crash_vehicle_penalty: float = 30.0
+    reward_v3_crash_object_penalty: float = 30.0
+    reward_v3_crash_sidewalk_penalty: float = 10.0
 
     # Navigation observation v2.
     waypoint_scale_m: float = 100.0
@@ -199,6 +222,7 @@ class TrainingConfig:
         path_fields = {
             "warm_start_from",
             "warm_start_vecnormalize_from",
+            "vae_checkpoint",
             "project_dir",
         }
         values: dict[str, Any] = {}
