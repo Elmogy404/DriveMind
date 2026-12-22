@@ -81,8 +81,12 @@ one success on that split (91.0%).
    MSE on action mean, normalized 275-d Box observations (`VecNormalize`
    with `norm_obs_keys=None`).
 3. DAgger rounds: `scripts/collect_dagger_v4.py` (student rollout, expert
-   labels at visited states) — 3 rounds of 60 episodes (33,389 / 31,194 /
-   32,881 transitions), combined dataset 160,191 transitions.
+   labels at visited states). The selected pre-PPO student (`bc_d2`) used
+   **2 DAgger rounds** of 60 episodes (33,389 / 31,194 transitions), combined
+   with the 120 expert episodes for 127,310 transitions. Additional DAgger
+   rounds (32,881 transitions, including a noise/perturbation round) were
+   collected for later ablation models but were not used by the selected
+   checkpoint.
 4. PPO fine-tuning: `scripts/finetune_expert_v4_ppo.py` — initialized from
    the BC/DAgger student, 3 environments, 200,000 requested steps, reward
    v2, validation selection using seeds `100000..100039`; the best checkpoint
