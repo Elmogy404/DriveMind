@@ -32,12 +32,14 @@ retained and reported separately for transparency.
 ## Highlights
 
 - **Observation v5:** 84×84 front RGB camera frame encoded through a convolutional VAE,
-  fused with ego telemetry, 15 route waypoints, GPS/IMU-style state, and traffic-light
-  state.
+  fused with ego telemetry, 15 route waypoints, and GPS/IMU-style state. The contract
+  also includes a 4-d traffic-light slot, but the current procedural `MetaDriveEnv` has
+  no traffic lights, so that slot is constant `[0, 0, 0, 1]` (`unknown`).
 - **Reward v3:** urban driving objective targeting 25 km/h within 20–35 km/h bounds,
   rewarding progress, speed alignment, lane keeping, heading alignment, and smooth
-  control while penalizing stops, overspeed, red-light violations, collisions, and
-  off-road terminations.
+  control while penalizing stops, overspeed, collisions, and off-road terminations.
+  A red-light penalty field exists for scenario maps with lights, but it is inactive
+  in the current procedural maps.
 - **PPO training stack:** Stable-Baselines3 PPO with 400/300 policy and value networks,
   1024-step rollouts, 10 epochs, GPU updates, CPU MetaDrive rendering workers, periodic
   held-out validation, best-checkpoint selection, configuration snapshots, and automatic
@@ -57,7 +59,7 @@ The v5 pipeline trains a PPO policy from scratch using only simulator interactio
 ```mermaid
 flowchart LR
     A["MetaDrive CPU workers<br/>physics, traffic, rendering"] --> B["Front RGB camera<br/>84x84x3, uint8"]
-    A --> C["Telemetry (4)<br/>waypoints (15x3)<br/>GPS/IMU (10)<br/>traffic light (4)"]
+    A --> C["Telemetry (4)<br/>waypoints (15x3)<br/>GPS/IMU (10)<br/>light slot (4; reserved)"]
     B --> D["Frozen VAE encoder<br/>latent dim 32"]
     D --> E["Sensor-fusion feature extractor"]
     C --> E
@@ -76,11 +78,17 @@ Implemented in `environments/rl_v5_env.py` and `environments/rl_observation.py`.
 | `telemetry` | `(4,)` float32 | Speed, steering, yaw rate, acceleration |
 | `waypoints` | `(15, 3)` float32 | Next 15 route waypoints: forward/100 m, lateral/100 m, valid flag |
 | `gps_imu` | `(10,)` float32 | Route-relative heading/lateral error, completion, speed, steering, yaw rate, acceleration, last control |
-| `traffic_light` | `(4,)` float32 | One-hot `[red, yellow, green, unknown]` |
+| `traffic_light` | `(4,)` float32 | One-hot `[red, yellow, green, unknown]`; constant `unknown` in the current procedural maps |
 
 Waypoints are sampled along MetaDrive's selected route at 4–60 m lookahead.
-Traffic-light state is read from MetaDrive's scenario light manager; maps without lights
-report `unknown`.
+
+> **Traffic-light caveat:** MetaDrive's `MetaDriveEnv` procedural maps register map and
+> traffic managers but no traffic-light manager (`ScenarioLightManager` is wired only in
+> scenario environments). Therefore `extract_traffic_light` returns
+> `[0, 0, 0, 1]` (`unknown`) at every step of the current v5 run. The 4-d slot is a
+> reserved compatibility field and carries no useful signal yet; the RewardV3 red-light
+> penalty is likewise inactive in this setup. It should be removed from the pure-RL
+> observation in a future version or replaced with real traffic-light scenarios.
 
 ### Reward v3
 
@@ -91,7 +99,7 @@ Implemented in `environments/reward_v3.py`.
 - Speed-alignment reward peaking at 25 km/h
 - Lane-keeping, heading-alignment, and steering-smoothness penalties
 - Stopping and overspeed penalties
-- Red-light penalty
+- Red-light penalty field (inactive without traffic lights in the current maps)
 - Success bonus and terminal collision/off-road penalties
 
 Every component is exposed in `info` under `reward_*` keys for diagnostics.
@@ -101,7 +109,7 @@ Every component is exposed in `info` under `reward_*` keys for diagnostics.
 - **VAE:** `vision/vae.py` — convolutional encoder/decoder for 84×84×3 frames, latent
   dimension 32, trained on simulated camera frames.
 - **Feature extractor:** `vision/feature_extractor_v5.py` — frozen VAE latent fused with
-  telemetry, 15 waypoints, GPS/IMU state, and traffic-light features.
+  telemetry, 15 waypoints, GPS/IMU state, and the reserved traffic-light slot.
 - **PPO:** Stable-Baselines3, policy/value networks `[400, 300]`, `n_steps=1024`,
   `batch_size=512`, `n_epochs=10`, learning rate `3e-4`, entropy coefficient `0.001`.
 - **Hardware split:** MetaDrive simulation and camera rendering run on CPU worker
@@ -123,7 +131,10 @@ run. All evaluation ranges are disjoint from the training seed pool (`4101..1410
 | **v4 learned student** (exploratory) | 275-d privileged lidar/state, no camera | BC + DAgger from lidar expert + PPO fine-tune | **87.0%** governed combined test (174/200); **90.0%** raw on Test B (100 seeds) | Privileged, imitation-based; separate from pure-RL track |
 | **v2 camera-only** (baseline) | RGB stack + telemetry + 3 waypoints | PPO + 25 km/h governor | ~15–35% success (~25% combined across 2×20 ranges), ~60% route | Camera baseline; below target |
 | **v3 sensor fusion** (negative result) | RGB + 60-beam lidar + telemetry + waypoints | PPO / BC | 0% success, 56.3% route, 95% off-road (50k governed, 20 episodes) | Did not solve lane keeping |
-| **v5 pure-RL** (active) | Front RGB VAE + telemetry + 15 waypoints + GPS/IMU + traffic light | PPO from scratch, no expert labels | Training run in progress; best validation so far at 405,504 steps: **0% success, 35.9% route** (20 episodes) | Ongoing; 1M-step run not yet complete |
+| **v5 pure-RL** (active) | Front RGB VAE + telemetry + 15 waypoints + GPS/IMU | PPO from scratch, no expert labels | Training run in progress; best validation so far at 405,504 steps: **0% success, 35.9% route** (20 episodes) | Ongoing; 1M-step run not yet complete |
+
+The v5 observation dictionary also has a 4-d `traffic_light` slot, but it is constant
+`unknown` in current procedural maps and supplies no learning signal.
 
 ### Important distinction
 
@@ -171,7 +182,7 @@ DriveMind/
 ├── environments/          # MetaDrive wrappers, observations, rewards, safety layers
 │   ├── metadrive_env.py   # Base environment wrapper (v1-v4 support, reward dispatch)
 │   ├── rl_v5_env.py       # Active v5 observation wrapper (camera + sensors)
-│   ├── rl_observation.py  # Waypoint, GPS/IMU, traffic-light extractors
+│   ├── rl_observation.py  # Waypoint, GPS/IMU, and traffic-light helper
 │   ├── reward.py          # RewardV2
 │   ├── reward_v3.py       # Active urban RewardV3
 │   └── ...

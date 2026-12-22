@@ -15,11 +15,19 @@ interaction**, with no expert imitation or privileged expert fallback.
 | `telemetry` | `(4,)` float32 | speed, steering, yaw rate, acceleration |
 | `waypoints` | `(15, 3)` float32 | next 15 route waypoints: forward/scale, lateral/scale, valid |
 | `gps_imu` | `(10,)` float32 | route-relative heading/lateral error, route completion, speed, steering, yaw rate, acceleration, last steering/throttle |
-| `traffic_light` | `(4,)` float32 | one-hot `[red, yellow, green, unknown]` |
+| `traffic_light` | `(4,)` float32 | one-hot `[red, yellow, green, unknown]`; constant `unknown` in current procedural maps |
 
 The 15 waypoints are sampled along MetaDrive's selected route at 4–60 m
-lookahead. Traffic-light state is read from MetaDrive's scenario light manager
-when present; procedural maps without lights report `unknown`.
+lookahead.
+
+**Traffic lights are not present in this simulation setup.** `MetaDriveEnv`
+registers `PGMapManager` and `PGTrafficManager`, but not MetaDrive's
+`ScenarioLightManager` (which is only used by scenario environments).
+Consequently `extract_traffic_light` always returns `[0, 0, 0, 1]`
+(`unknown`) during the current v5 run, and the red-light penalty in RewardV3
+never fires. The 4-d key is a reserved compatibility slot; it carries no
+information and should be removed or replaced with real traffic-light
+scenarios in a future observation version.
 
 ## Reward v3
 
@@ -30,7 +38,7 @@ when present; procedural maps without lights report `unknown`.
 - speed-alignment reward peaking at 25 km/h
 - lane-keeping, heading-alignment and steering-smoothness penalties
 - stopping and overspeed penalties
-- red-light / traffic-rule penalty
+- red-light / traffic-rule penalty (inactive without traffic lights)
 - terminal success bonus and collision / out-of-road penalties
 
 All components are exposed in `info` as `reward_*` fields.
@@ -40,7 +48,7 @@ All components are exposed in `info` as `reward_*` fields.
 - **VAE:** `vision/vae.py`, convolutional encoder/decoder for 84×84×3 frames,
   latent dimension 32, trained on simulated camera frames.
 - **Feature extractor:** `vision/feature_extractor_v5.py` fuses the frozen VAE
-  latent with telemetry, 15 waypoints, GPS/IMU and traffic-light features.
+  latent with telemetry, 15 waypoints, GPS/IMU and the reserved traffic-light slot.
 - **Policy/value networks:** PPO with `400` and `300` hidden layers via
   `policy_network=[400, 300]`, `value_network=[400, 300]`.
 - **PPO:** rollout `n_steps=1024`, `n_epochs=10`, batch 512, GPU training.

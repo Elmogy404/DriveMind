@@ -12,6 +12,9 @@ Observation dictionary:
 The 15 waypoints are sampled along MetaDrive's selected route at evenly spaced
 lookahead distances.  When the map has no traffic light manager for the ego
 lane, the traffic-light vector is ``[0, 0, 0, 1]`` (unknown / no light).
+Note: the default ``MetaDriveEnv`` procedural maps never register
+``ScenarioLightManager``, so in the current simulation this vector is always
+``[0, 0, 0, 1]`` and carries no information.
 """
 
 from __future__ import annotations
