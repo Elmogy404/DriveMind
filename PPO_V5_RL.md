@@ -69,16 +69,22 @@ PYTHONPATH=.:metadrive .venv/bin/python -m evaluation.evaluate_ppo \
 
 ## Current status in this workspace
 
-- VAE smoke artifact: `checkpoints/vae_metadrive/vae.pt` (3,000 frames, 4
-  epochs; local, gitignored).
+- VAE artifact: `checkpoints/vae_metadrive/vae.pt` (10,000 frames, 8 epochs,
+  final reconstruction loss 37.3 summed over 84×84×3; local, gitignored).
+- PPO v5 backend benchmark: 3 CPU camera environments sustain ~60 env steps/s
+  with CUDA policy/VAE updates.
 - PPO v5 smoke run: 1,024 environment steps with GPU updates completed
   successfully (`checkpoints/ppo_v5_smoke/`), and the v5 evaluator path was
   verified on 2 episodes.
-- Throughput observed: ~24 env steps/s with one CPU camera environment; GPU
-  memory used by the policy/VAE was small (<0.25 GB).
-- A full 1M-step pure-RL run has **not** been completed yet; no 85% pure-RL
-  result is claimed here. The earlier v4 result is a separate privileged
-  lidar/state imitation experiment in `EXPERT_V4_POLICY.md`.
+- Full 1,000,000-step PPO v5 run launched in the background:
+  `checkpoints/ppo_v5_camera_vae_rl/`, log `/tmp/opencode/ppo_v5_train.log`.
+  No final result is available yet; the run evaluates every 100k steps and
+  will report success/route metrics when finished.
+- Throughput observed: ~24 env steps/s with one CPU camera environment and
+  ~60 env steps/s with three; GPU memory used by the policy/VAE was small
+  (<0.25 GB).
+- The earlier v4 result is a separate privileged lidar/state imitation
+  experiment in `EXPERT_V4_POLICY.md`, not part of this pure-RL track.
 
 ## Tests
 
