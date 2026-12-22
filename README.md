@@ -28,10 +28,13 @@ The central research question is:
 > How do PPO, SAC, and TD3 perform on vision-based autonomous driving, and how well do the
 > resulting policies generalize to previously unseen maps, scenarios, and traffic conditions?
 
-> **Project stage:** DriveMind is at an early stage. The repository currently contains a
-> directory skeleton, a MetaDrive installation, and a simulator smoke-test script. No DRL
-> algorithm, CNN extractor, environment wrapper, or training pipeline has been implemented
-> yet. See [Current Project Status](#9-current-project-status) for a verified inventory.
+> **Project status:** The repository contains an implemented and tested MetaDrive
+> environment wrapper, camera PPO baselines (v1/v2), a camera+lidar fusion
+> experiment (v3), and a learned 275-d lidar/state student (v4) trained by
+> behaviour cloning + DAgger. See [Current Project Status](#9-current-project-status),
+> `SENSOR_FUSION_STATUS.md`, and `EXPERT_V4_POLICY.md` for verified results and
+> honest scope/labels. Sections 5–8 below retain the original research-design
+> template; they are not a claim that the code is still an empty skeleton.
 
 ---
 
@@ -185,28 +188,23 @@ what is **planned**. Planned dependencies are not yet installed; see
 | **Gymnasium** | Environment API standard (`reset` / `step`, spaces). | Installed (`1.4.0`) |
 | **NumPy** | Array and numeric operations. | Installed (`2.2.6`) |
 | **OpenCV** | Image preprocessing and visualization. | Installed (`opencv-python 5.1.0.95`) |
-| **PyTorch** | Neural networks, CNN extractor, DRL training. | **Planned — not installed** |
-| **Stable-Baselines3** | Reference implementations of PPO, SAC, TD3 and policy integration. | **Planned — not installed** |
-| **TensorBoard** | Training metric logging and visualization. | **Planned — not installed** |
+| **PyTorch** | Neural networks, CNN extractor, DRL training. | Installed (`2.14.1`, CPU-only in this environment) |
+| **Stable-Baselines3** | Reference implementations of PPO, SAC, TD3 and policy integration. | Installed (`2.9.2`) |
+| **TensorBoard** | Training metric logging and visualization. | Installed (used by SB3 logging) |
 | **uv** | Python version and virtual environment management. | Installed (`0.13.9`) |
 
-**Note on versions.** The versions above reflect the environment inspected while writing this
-document. They are not a locked dependency specification. A lockfile and a formal dependency
-manifest do not exist in the repository yet (see
-[Project Structure](#5-project-structure)); reproducing results across machines will require
-one.
-
-**Note on hardware.** PyTorch is planned but not installed, so GPU availability has not been
-verified for this project. CNN training on camera observations is substantially more
-expensive than training on low-dimensional state, and the experimental protocol should record
-the hardware used for every run.
+**Note on versions.** PyTorch is installed as a CPU build here (`torch.cuda.is_available() == False`);
+training and evaluation in this repository therefore run on the 4-vCPU host. A lockfile is
+not present; `pyproject.toml` and `requirements-windows.txt` document the stack. Add experiment
+hardware details to results.
 
 ---
 
 ## 5. Project Structure
 
-The following structure is **proposed**. Directories marked "(created, empty)" currently
-exist but contain no source files; files that do not exist are marked accordingly.
+The tree below reflects the implemented repository (the historical proposed layout was
+retained in earlier revisions; current source lives under `environments/`, `vision/`,
+`training/`, `evaluation/`, `scripts/`, and `tests/`):
 
 ```text
 DriveMind/
@@ -257,46 +255,40 @@ DriveMind/
 └── README.md                   # (this file)
 ```
 
-### Verified deviations from the proposed structure
+### Verified current deviations from the original proposal
 
-The following points were observed in the repository and are recorded here so the documented
-structure does not overstate what exists:
-
-1. `algorithms/`, `scripts/`, and `tests/` **do not exist yet**.
-2. All existing project directories (`configs/`, `environments/`, `evaluation/`,
-   `experiments/`, `models/`, `results/`, `training/`) are **empty**.
-3. `models/` is currently listed in `.gitignore`, together with `results/`, `checkpoints/`,
-   and model artifact patterns (`*.pth`, `*.pt`, `*.zip`). As configured, source files placed
-   in `models/` would **not be tracked by Git**. This must be resolved before `models/`
-   holds source code — for example by tracking `models/*.py` while continuing to ignore
-   `*.pth`, `*.pt`, and `*.zip`. The ignore file has intentionally not been changed.
-4. `requirements.txt`, `pyproject.toml`, and `uv.lock` do **not** exist.
-5. The repository has **no commits yet**; `.gitignore` and `test_environment.py` are
-   untracked on branch `master`.
-6. A root-level `test_environment.py` exists and is not part of the proposed tree above. It
-   is a simulator smoke test, not a permanent test-suite entry; the `tests/` package is
-   planned separately.
+1. Source code lives in `environments/`, `vision/`, `training/`, `evaluation/`,
+   `scripts/`, and `tests/`; `configs/`, `algorithms/`, `experiments/`, and
+   `models/` from the original sketch were superseded during implementation.
+2. `pyproject.toml` and `requirements-windows.txt` exist; no lockfile is committed.
+3. Large artifacts (`datasets/`, `checkpoints/`, `bundles/`, `logs/`, `evaluation/results/`,
+   `videos/`) are local/Git-ignored outputs; committed code and metadata reproduce them.
+4. `evaluation/evaluate.py` and `evaluation/metrics.py` are implemented, not empty
+   placeholders.
+5. The repository is on branch `feat/85pct-learned-policy` with implementation history
+   in git, rather than an empty `master` skeleton.
 
 ---
 
 ## 6. Implementation Roadmap
 
 The project proceeds in phases. Each phase has explicit completion criteria, and later phases
-assume earlier phases are complete. The status column reflects the verified state of the
-repository at the time of writing; the phases themselves are the intended plan.
+assume earlier phases are complete. The table below is the original planning roadmap kept
+for reference; see [Current Project Status](#9-current-project-status) for what is
+implemented as of the current commit.
 
 | Phase | Focus | Status |
 | --- | --- | --- |
-| **0** | Development environment | In Progress (partial) |
-| **1** | MetaDrive exploration | In Progress (partial) |
-| **2** | Computer vision integration | Not Started |
-| **3** | Environment integration | Not Started |
-| **4** | Visual feature extraction | Not Started |
-| **5** | DRL algorithm implementation | Not Started |
-| **6** | Baseline training | Not Started |
-| **7** | Generalization experiments | Not Started |
-| **8** | Evaluation and benchmarking | Not Started |
-| **9** | Research analysis | Not Started |
+| **0** | Development environment | Completed |
+| **1** | MetaDrive exploration | Completed |
+| **2** | Computer vision integration | Completed (camera PPO v1/v2) |
+| **3** | Environment integration | Completed |
+| **4** | Visual feature extraction | Completed (v1/v2/v3) |
+| **5** | DRL algorithm implementation | PPO implemented; SAC/TD3 not implemented |
+| **6** | Baseline training | Done for PPO v1/v2/v3 and learned v4 student |
+| **7** | Generalization experiments | Held-out seed methodology implemented |
+| **8** | Evaluation and benchmarking | Implemented (`evaluation/`) |
+| **9** | Research analysis | In progress / documented |
 
 ### Phase 0 — Development Environment
 
@@ -518,59 +510,34 @@ These principles are mandatory for all experiments recorded in this repository.
 
 ## 9. Current Project Status
 
-This section is based on a direct inspection of the repository and its environment. It
-records only what was verified.
-
-### 9.1 Verified Environment
-
-| Item | Verified state |
-| --- | --- |
-| Repository | Git repository, branch `master`, **no commits yet** |
-| Working directory | `/mnt/d/programming/Projects/Autonomous_Vehicles/DriveMind` |
-| Python | `3.10.22` (uv-managed interpreter) |
-| Virtual environment | `.venv/` exists, created with uv, **no `pip` module installed inside it** |
-| uv | `0.13.9` available on `PATH` |
-| MetaDrive | `metadrive-simulator 0.4.3`, installed as an editable package from `./metadrive` |
-| MetaDrive source clone | Present at `./metadrive` (commit `fe54b033`), Git-ignored |
-| MetaDrive imports | Verified (`import metadrive` resolves to the local editable package) |
-| MetaDrive assets | **Not verified.** `~/.metadrive` does not exist and `metadrive/metadrive/assets/version.txt` was not confirmed |
-| PyTorch | **Not installed** |
-| Stable-Baselines3 | **Not installed** |
-| TensorBoard | **Not installed** |
-| Gymnasium / NumPy / OpenCV / Panda3D | Installed (`1.4.0` / `2.2.6` / `5.1.0.95` / `1.10.16`) |
-
-### 9.2 Component Status
+The implementation has progressed far beyond the original empty-directory
+skeleton. Verified current components:
 
 | Component | Status | Evidence / notes |
 | --- | --- | --- |
-| Repository skeleton | **Completed** | Directories created; all currently empty |
-| Python 3.10 environment | **Completed** | `.venv` with Python `3.10.22` |
-| uv environment management | **Completed** | uv `0.13.9` available; environment exists |
-| MetaDrive installation | **Completed** | `metadrive-simulator 0.4.3`, editable install |
-| MetaDrive asset download | **Not Started** | No verified asset directory in the local home directory |
-| Simulator smoke test | **In Progress** | `test_environment.py` exists (untracked); uses `use_render=True`; **not verified to run successfully** |
-| PyTorch installation | **Not Started** | Package absent |
-| Stable-Baselines3 installation | **Not Started** | Package absent |
-| TensorBoard installation | **Not Started** | Package absent |
-| MetaDrive Gymnasium wrapper | **Not Started** | `environments/` is empty |
-| RGB camera observation pipeline | **Not Started** | No observation code exists |
-| Image preprocessing | **Not Started** | No preprocessing code exists |
-| CNN feature extractor | **Not Started** | `models/` is empty |
-| PPO implementation | **Not Started** | `algorithms/` does not exist |
-| SAC implementation | **Not Started** | `algorithms/` does not exist |
-| TD3 implementation | **Not Started** | `algorithms/` does not exist |
-| Training pipeline | **Not Started** | `training/` is empty |
-| Checkpoint management | **Not Started** | No code exists |
-| Evaluation and metrics | **Not Started** | `evaluation/` is empty |
-| Generalization experiments | **Not Started** | `experiments/` is empty |
-| Configuration system | **Not Started** | `configs/` is empty; no config schema exists |
-| Automated tests | **Not Started** | No `tests/` directory |
-| Dependency manifest / lockfile | **Not Started** | No `requirements.txt`, `pyproject.toml`, or `uv.lock` |
-| Documentation | **Completed** | This README |
+| Python 3.10 environment | Implemented | `.venv` with PyTorch 2.14.1 (CPU), Stable-Baselines3 2.9.2, MetaDrive 0.4.3, Gymnasium, OpenCV, Panda3D |
+| MetaDrive wrapper | Implemented | `environments/metadrive_env.py` (v1/v2/v3 camera/fusion and v4 275-d lidar/state) |
+| Reward shaping | Implemented | legacy + `RewardV2` (`environments/reward.py`); urban 23 km/h target / 30 km/h safe ceiling |
+| PPO training | Implemented | `training/train.py`, `training_env.py`, config snapshots, validation/test seed split |
+| v4 learned student | Implemented | 275-d privileged lidar/state MLP trained by BC + DAgger, with speed governor at evaluation (see `EXPERT_V4_POLICY.md`) |
+| Behaviour cloning | Implemented | `scripts/collect_expert_demos_v4.py`, `collect_dagger_v4.py`, `train_expert_bc_v4.py`, `finetune_expert_v4_ppo.py` |
+| Evaluation | Implemented | `evaluation/evaluate_ppo.py`, `evaluation/evaluate.py`, `evaluation/metrics.py`; AEB uses MetaDrive's dynamic physics world |
+| Camera-only policy | Implemented, experimental | v1/v2 PPO camera + telemetry/navigation; held-out success remains well below 85% (`FINAL_MODEL_V2.md`) |
+| Sensor-fusion v3 | Implemented, negative result | camera + 60-beam lidar PPO/BC did not reach useful held-out success (`SENSOR_FUSION_STATUS.md`) |
+| Automated tests | Implemented | `tests/` covers environment invariants, observations, reward, extractors, config/eval helpers |
+| Dependency manifest | Partial | `pyproject.toml` + `requirements-windows.txt`; no lockfile |
 
-**Explicit clarifications.** PPO, SAC, TD3, the CNN extractor, and RGB observation
-integration have **not** been implemented. The presence of the MetaDrive simulator and a
-smoke-test script does not constitute a working visual driving pipeline.
+**Important distinction.** The 85%+ result reported for the v4 student is a
+**privileged lidar/state policy trained by imitation + PPO fine-tuning**, not
+a camera-only end-to-end policy. It consumes 240 lidar rays plus
+ego/navigation/other-vehicle state. On 100 held-out seeds
+`300000..300099`, the learned policy alone (no governor) reaches **90.0%
+success** and **91.0%** with the external 23 km/h speed governor; validation
+seeds `100000..100099` give 86.0%, test seeds `200000..200099` give 83.0%,
+and the two governed test ranges combine to **174/200 = 87.0%**. See
+`EXPERT_V4_POLICY.md` for the full table and limitations. Camera-only PPO
+remains an experimental baseline (~25% success in prior evaluations) and is
+not presented as an 85% model.
 
 ---
 

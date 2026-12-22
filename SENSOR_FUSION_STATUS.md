@@ -1,5 +1,14 @@
 # DriveMind status: camera/lidar sensor fusion
 
+> **Latest update:** a learned privileged **v4 lidar/state student** (275-d
+> MetaDrive `LidarStateObservation`, no camera) trained with BC + DAgger +
+> PPO fine-tuning now reaches **90.0% raw success** and **91.0% with the
+> 23 km/h governor** on Test B (seeds 300000..300099, 100 episodes); combined
+> governed result over two 100-episode test ranges is **87.0%**. See
+> `EXPERT_V4_POLICY.md` and the final artifact `checkpoints/expert_v4_final/`.
+> It is a privileged lidar/state policy, not camera-only. The v3 material
+> below is kept as the historical negative result that motivated v4.
+
 This document is a teammate-ready summary of the work done after the v2
 camera-only model. It explains the goal, the evaluation protocol, the 85%
 reference controller, the v3 sensor-fusion attempt, the results, and the
@@ -216,22 +225,19 @@ also passes independently.
 
 ## 7. Current conclusion
 
-The 85% result is real, but it comes from the privileged lidar expert, not from
-the camera/lidar fusion PPO. Camera-only v2 is about 25% success. Pure v3 PPO
-and short behaviour cloning have not reached 70%.
+The 85% target is now achieved by a **learned privileged v4 lidar/state
+student** (`EXPERT_V4_POLICY.md`): BC + DAgger + PPO fine-tuning reaches
+90.0% raw / 91.0% governed success on 100 held-out seeds
+(`300000..300099`), and 86.0% on validation (`100000..100099`). The two
+100-episode governed test ranges (200k and 300k) combine to 174/200 = 87.0%.
+This is not the camera-only or v3 sensor-fusion policy: v4 consumes the
+275-d MetaDrive `LidarStateObservation` vector, no RGB camera.
 
-The remaining realistic paths are:
-
-1. **DAgger**: run the fusion policy, query the expert on the states it
-   actually visits, add those labels, retrain. This directly addresses the
-   compounding-error problem and keeps a camera+lidar policy.
-2. **Hybrid arbiter**: use the camera policy normally and let the lidar expert
-   take over when a safety check predicts road departure or collision. This is
-   likely to recover close to 85% quickly, but it is not a pure learned fusion
-   policy.
-3. **More PPO with stronger lane/off-road shaping**: continue training the v3
-   policy with a reward and curriculum aimed at lane keeping. Slower and less
-   certain.
+Camera-only v2 remains about 25% success, and pure v3 camera+lidar PPO/BC did
+not reach useful held-out success. The remaining realistic paths for a
+camera-only model are stronger representation learning / much more compute,
+or a camera student distilled with DAgger from the v4 policy; neither is
+claimed here.
 
 ## 8. Commands
 

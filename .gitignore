@@ -21,11 +21,17 @@ checkpoints/
 
 # Training outputs
 results/
+evaluation/results/
 runs/
 bundles/
 logs/
 tensorboard/
 checkpoints/
+
+# Local datasets and recorded videos
+datasets/
+videos/
+evaluation/videos/
 
 # IDE
 .vscode/

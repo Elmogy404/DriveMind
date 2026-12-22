@@ -1,4 +1,10 @@
-# Controller above 70% success
+# Privileged MetaDrive lidar expert controller above 70% success
+
+> **Privileged reference, not a camera-only learned policy.** This result uses
+> MetaDrive's built-in lidar/state expert (`metadrive/examples/ppo_expert`),
+> which consumes a 275-value lidar + state vector. It is the teacher for the
+> learned v4 student documented in `SENSOR_FUSION_STATUS.md` and
+> `EXPERT_V4_POLICY.md`.
 
 ## Result
 
@@ -45,13 +51,11 @@ env PYTHONPATH=. .venv/bin/python scripts/evaluate_metadrive_expert.py \
 
 Results from this run are in `evaluation/results/metadrive_expert_gov23_60ep/`.
 
-## Camera-only path
+## Camera-only path and learned v4 student
 
-If the deliverable must remain camera-only, the next step is to distil this
-expert into the v2 camera policy:
-
-1. Collect `(camera observation, expert action)` pairs across many scenarios.
-2. Behaviour-clone the PPO policy head, then fine-tune with PPO.
-3. Evaluate on held-out seeds and keep the speed governor.
-
-That is a new training run and is not yet done.
+The camera-only v2 PPO model remains at ~25% held-out success even with the
+speed governor. The privileged 275-d expert has since been distilled into a
+separate **learned v4 lidar/state student** (an MLP trained by behaviour
+cloning + DAgger on the exact same 275-d observation contract). That student
+is documented in `EXPERT_V4_POLICY.md`; it is still **not camera-only** and
+must be reported separately from camera-only v1/v2/v3 baselines.
