@@ -1,3 +1,5 @@
+[Back to README](../../README.md)
+
 # Learned v4 lidar/state student (85%+ target)
 
 ## What this model is — and is not
@@ -174,4 +176,5 @@ evaluation/results/expert_v4_ppo_ft_d2_best_raw_test300k_100/
 - The 23 km/h governor is an external safety layer in the governed table;
   the raw policy result on Test B is reported separately.
 - SAC/TD3 and camera-only 85% targets were not achieved; camera-only results
-  are documented in `FINAL_MODEL_V2.md` and `SENSOR_FUSION_STATUS.md`.
+  are documented in [`v2_camera_only.md`](v2_camera_only.md) and
+  [`v3_sensor_fusion.md`](v3_sensor_fusion.md).

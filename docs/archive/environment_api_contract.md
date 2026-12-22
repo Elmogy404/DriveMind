@@ -1,6 +1,13 @@
-# DriveMind — Environment API Contract
+[Back to README](../../README.md) · [Documentation index](../README.md)
 
-Binding interface between Member 1 (environment) and the CNN, RL, discrete-RL and evaluation members. Details and background: `ENVIRONMENT.md`. If this contract and the code ever disagree, treat it as a bug and tell Member 1.
+# DriveMind — Environment API Contract (archived)
+
+> **Archived historical design notes.** This contract predates the v3/v4/v5
+> observation extensions and contains unfilled placeholders. Current contracts
+> live in the [README](../../README.md), [`ppo_v5_pure_rl.md`](../ppo_v5_pure_rl.md),
+> and the `environments/` source.
+
+Binding interface between Member 1 (environment) and the CNN, RL, discrete-RL and evaluation members. Details and background: [`environment_notes.md`](environment_notes.md). If this contract and the code ever disagree, treat it as a bug and tell Member 1.
 
 Common rules:
 

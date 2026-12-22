@@ -1,3 +1,5 @@
+[Back to README](../README.md)
+
 # Windows setup
 
 The team can set up the full DriveMind environment on Windows 10/11 with one
@@ -62,7 +64,7 @@ If assets were skipped, download them later with:
 
 1. Downloads `uv` if needed and uses it to install Python 3.10.
 2. Creates `.venv`.
-3. Installs PyTorch 2.14.1 (CPU or CUDA) plus `requirements-windows.txt`.
+3. Installs PyTorch 2.14.1 (CPU or CUDA) plus `requirements.txt`.
 4. Downloads MetaDrive source at commit `fe54b033` and applies the project's
    uint8 image-observation patch.
 5. Installs MetaDrive and DriveMind in editable mode.

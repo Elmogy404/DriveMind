@@ -1,5 +1,7 @@
 # PPO v5: pure-RL camera + sensor training in MetaDrive
 
+[Back to README](../README.md) · [Demo commands](demo_commands.md)
+
 This is the active main track. It trains a PPO policy **directly from simulator
 interaction**, with no expert imitation or privileged expert fallback.
 
@@ -64,27 +66,45 @@ PYTHONPATH=.:metadrive .venv/bin/python -m evaluation.evaluate_ppo \
   --model checkpoints/ppo_v5_camera_vae_rl/final_model.zip \
   --vecnormalize checkpoints/ppo_v5_camera_vae_rl/final_vecnormalize.pkl \
   --config-json checkpoints/ppo_v5_camera_vae_rl/run_config.json \
-  --episodes 100 --start-seed 100000 --device cuda
+  --episodes 100 --start-seed 200000 --device cuda
 ```
 
-## Current status in this workspace
+Note: `final_model.zip` is published from the best validation checkpoint when the run
+completes; during training use `best/best_model.zip` and
+`best/best_vecnormalize.pkl`.
+
+## Current status (22 December 2026)
 
 - VAE artifact: `checkpoints/vae_metadrive/vae.pt` (10,000 frames, 8 epochs,
   final reconstruction loss 37.3 summed over 84×84×3; local, gitignored).
-- PPO v5 backend benchmark: 3 CPU camera environments sustain ~60 env steps/s
-  with CUDA policy/VAE updates.
+- PPO v5 backend benchmark: 3 CPU camera environments sustain ~57–68 env
+  steps/s with CUDA policy/VAE updates.
 - PPO v5 smoke run: 1,024 environment steps with GPU updates completed
   successfully (`checkpoints/ppo_v5_smoke/`), and the v5 evaluator path was
   verified on 2 episodes.
-- Full 1,000,000-step PPO v5 run launched in the background:
+- Full 1,000,000-step PPO v5 run is **in progress** (launched 22 December 2026):
   `checkpoints/ppo_v5_camera_vae_rl/`, log `/tmp/opencode/ppo_v5_train.log`.
-  No final result is available yet; the run evaluates every 100k steps and
-  will report success/route metrics when finished.
+  The run evaluates every 100k steps and keeps the best validation checkpoint.
+- Validation results so far (20 episodes, seeds `100000..100019`):
+
+  | Step | Success | Route completion | Mean episode length | Reward |
+  |---:|---:|---:|---:|---:|
+  | 101,376 | 0% | 19.4% | 69.5 | -1.38 |
+  | 202,752 | 0% | 21.7% | 82.5 | 1.29 |
+  | 304,128 | 0% | 27.2% | 87.7 | -3.44 |
+  | 405,504 | 0% | **35.9%** | **137.7** | **21.0** |
+  | 506,880 | 0% | 27.3% | 96.7 | 2.77 |
+
+  The best-checkpoint selector retains the 405,504-step model. The 506,880
+  evaluation is a regression on the 20-episode validation sample; training
+  continues.
+- No 85% pure-RL result is claimed yet. The earlier v4 result is a separate
+  privileged lidar/state imitation experiment documented in
+  [`reports/v4_privileged_student.md`](reports/v4_privileged_student.md), not
+  part of this pure-RL track.
 - Throughput observed: ~24 env steps/s with one CPU camera environment and
   ~60 env steps/s with three; GPU memory used by the policy/VAE was small
   (<0.25 GB).
-- The earlier v4 result is a separate privileged lidar/state imitation
-  experiment in `EXPERT_V4_POLICY.md`, not part of this pure-RL track.
 
 ## Tests
 

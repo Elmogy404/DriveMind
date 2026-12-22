@@ -1,3 +1,5 @@
+[Back to README](../../README.md)
+
 # DriveMind status: camera/lidar sensor fusion
 
 > **Latest update:** a learned privileged **v4 lidar/state student** (275-d
@@ -5,7 +7,8 @@
 > PPO fine-tuning now reaches **90.0% raw success** and **91.0% with the
 > 23 km/h governor** on Test B (seeds 300000..300099, 100 episodes); combined
 > governed result over two 100-episode test ranges is **87.0%**. See
-> `EXPERT_V4_POLICY.md` and the final artifact `checkpoints/expert_v4_final/`.
+> [`v4_privileged_student.md`](v4_privileged_student.md) and the final artifact
+> `checkpoints/expert_v4_final/`.
 > It is a privileged lidar/state policy, not camera-only. The v3 material
 > below is kept as the historical negative result that motivated v4.
 
@@ -56,7 +59,7 @@ about **60% route completion**, depending on the held-out range. Across two
 failures are collisions and leaving the road. More PPO, safety reward shaping,
 lane-centred waypoints, and speed-cap fine-tuning did not close the gap.
 
-Details are in `FINAL_MODEL_V2.md`.
+Details are in [`v2_camera_only.md`](v2_camera_only.md).
 
 ## 4. The 85% reference controller
 
@@ -226,7 +229,7 @@ also passes independently.
 ## 7. Current conclusion
 
 The 85% target is now achieved by a **learned privileged v4 lidar/state
-student** (`EXPERT_V4_POLICY.md`): BC + DAgger + PPO fine-tuning reaches
+student** ([`v4_privileged_student.md`](v4_privileged_student.md)): BC + DAgger + PPO fine-tuning reaches
 90.0% raw / 91.0% governed success on 100 held-out seeds
 (`300000..300099`), and 86.0% on validation (`100000..100099`). The two
 100-episode governed test ranges (200k and 300k) combine to 174/200 = 87.0%.

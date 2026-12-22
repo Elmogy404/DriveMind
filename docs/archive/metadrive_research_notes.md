@@ -1,4 +1,11 @@
-# DriveMind --- MetaDrive Environment Research Notes
+[Back to README](../../README.md) · [Documentation index](../README.md)
+
+# DriveMind — MetaDrive Environment Research Notes (archived)
+
+> **Archived historical research notes (last updated 2026-11-21).** Retained
+> for provenance only; some descriptions predate the implemented v2–v5
+> pipeline. See the [README](../../README.md) and
+> [`ppo_v5_pure_rl.md`](../ppo_v5_pure_rl.md) for the current implementation.
 
 **Last updated:** 2026-11-21\
 **Scope:** Findings collected so far while developing Member 1's

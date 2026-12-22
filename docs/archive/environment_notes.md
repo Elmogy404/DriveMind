@@ -1,7 +1,15 @@
-# DriveMind — Simulation & Environment (Member 1)
+[Back to README](../../README.md) · [Documentation index](../README.md)
+
+# DriveMind — Simulation & Environment (archived notes)
+
+> **Archived historical design notes.** The current observation contract is
+> documented in the [README](../../README.md) and
+> [`docs/ppo_v5_pure_rl.md`](../ppo_v5_pure_rl.md), with the reference
+> observations in `environments/observation.py`, `environments/rl_observation.py`,
+> and `environments/expert_observation.py`.
 
 > **Current contract notice.** The binding interface is
-> `ENVIRONMENT_API_CONTRACT.md`. The default v1 observation is a **uint8**
+> [`environment_api_contract.md`](environment_api_contract.md) (also archived). The default v1 observation is a **uint8**
 > image in `[0, 255]` plus six telemetry values (speed, steering, yaw rate,
 > next route checkpoint x/y, acceleration). The opt-in v2 observation adds a
 > `(3, 3)` local waypoint key and uses four telemetry values. Sections below
@@ -28,7 +36,7 @@ Reference for `environments/`. Facts below are tagged where it matters:
 
 **Supported version.** MetaDrive **0.4.3** only (Gymnasium 1.4.0, Python 3.10). The wrapper relies on a few MetaDrive internals (section L).
 
-**Relation to the other components.** The environment returns NumPy arrays only. Image pre-processing for the network, the CNN, telemetry fusion and the RL algorithms live outside this package (see `ENVIRONMENT_API_CONTRACT.md`).
+**Relation to the other components.** The environment returns NumPy arrays only. Image pre-processing for the network, the CNN, telemetry fusion and the RL algorithms live outside this package (see [`environment_api_contract.md`](environment_api_contract.md)).
 
 ## B. Installation and Setup
 
@@ -210,7 +218,7 @@ At construction the wrapper checks that MetaDrive's own `action_space` is `Box(-
 - the exact mapping of the 9 discrete actions (0–8) to `[steering, throttle_brake]`;
 - the resulting `action_space` / observation pass-through behavior.
 
-Member 1 must paste the mapping table here (see the placeholder in `ENVIRONMENT_API_CONTRACT.md`, Interface 3).
+Member 1 must paste the mapping table here (see `environment_api_contract.md`, Interface 3).
 
 ## G. Environment API
 

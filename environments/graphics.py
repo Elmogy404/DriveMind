@@ -8,8 +8,8 @@ opens its offscreen buffer.
 
 The module is imported by :mod:`environments.metadrive_env`, so normal
 DriveMind entry points (training, evaluation, benchmarks) get the same
-configuration.  Explicit user settings always win; see ``ENVIRONMENT.md`` for
-the supported environment variables.
+configuration.  Explicit user settings always win; see
+``docs/archive/environment_notes.md`` for the supported environment variables.
 """
 
 from __future__ import annotations
