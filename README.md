@@ -519,13 +519,21 @@ skeleton. Verified current components:
 | MetaDrive wrapper | Implemented | `environments/metadrive_env.py` (v1/v2/v3 camera/fusion and v4 275-d lidar/state) |
 | Reward shaping | Implemented | legacy + `RewardV2` (`environments/reward.py`); urban 23 km/h target / 30 km/h safe ceiling |
 | PPO training | Implemented | `training/train.py`, `training_env.py`, config snapshots, validation/test seed split |
-| v4 learned student | Implemented | 275-d privileged lidar/state MLP trained by BC + DAgger, with speed governor at evaluation (see `EXPERT_V4_POLICY.md`) |
+| v4 learned student | Implemented (exploratory) | 275-d privileged lidar/state MLP trained by BC + DAgger; see `EXPERT_V4_POLICY.md` |
+| v5 pure-RL pipeline | Implemented (starting main track) | front RGB VAE + state/GPS-IMU/traffic-light + 15 route waypoints + RewardV3 + PPO with 400/300 MLPs; see `PPO_V5_RL.md` |
 | Behaviour cloning | Implemented | `scripts/collect_expert_demos_v4.py`, `collect_dagger_v4.py`, `train_expert_bc_v4.py`, `finetune_expert_v4_ppo.py` |
 | Evaluation | Implemented | `evaluation/evaluate_ppo.py`, `evaluation/evaluate.py`, `evaluation/metrics.py`; AEB uses MetaDrive's dynamic physics world |
 | Camera-only policy | Implemented, experimental | v1/v2 PPO camera + telemetry/navigation; held-out success remains well below 85% (`FINAL_MODEL_V2.md`) |
 | Sensor-fusion v3 | Implemented, negative result | camera + 60-beam lidar PPO/BC did not reach useful held-out success (`SENSOR_FUSION_STATUS.md`) |
 | Automated tests | Implemented | `tests/` covers environment invariants, observations, reward, extractors, config/eval helpers |
 | Dependency manifest | Partial | `pyproject.toml` + `requirements-windows.txt`; no lockfile |
+
+**Main pure-RL direction.** The v5 track is the active direction: PPO first,
+trained directly from simulator interaction with a front-camera VAE, ego/IMU
+state, 15 route waypoints, traffic-light state and RewardV3. No expert labels
+are used. See `PPO_V5_RL.md` for the observation/reward/action contract,
+commands and current baseline status. The v4 lidar/state imitation result
+below remains a separate exploratory artifact, not the main pure-RL track.
 
 **Important distinction.** The 85%+ result reported for the v4 student is a
 **privileged lidar/state policy trained by imitation + PPO fine-tuning**, not

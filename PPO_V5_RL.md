@@ -1,0 +1,90 @@
+# PPO v5: pure-RL camera + sensor training in MetaDrive
+
+This is the active main track. It trains a PPO policy **directly from simulator
+interaction**, with no expert imitation or privileged expert fallback.
+
+## Observation v5
+
+`environments/rl_v5_env.py` and `environments/rl_observation.py` implement:
+
+| Key | Shape | Contents |
+|---|---|---|
+| `image` | `(84, 84, 3, 1)` uint8 | front RGB camera frame |
+| `telemetry` | `(4,)` float32 | speed, steering, yaw rate, acceleration |
+| `waypoints` | `(15, 3)` float32 | next 15 route waypoints: forward/scale, lateral/scale, valid |
+| `gps_imu` | `(10,)` float32 | route-relative heading/lateral error, route completion, speed, steering, yaw rate, acceleration, last steering/throttle |
+| `traffic_light` | `(4,)` float32 | one-hot `[red, yellow, green, unknown]` |
+
+The 15 waypoints are sampled along MetaDrive's selected route at 4–60 m
+lookahead. Traffic-light state is read from MetaDrive's scenario light manager
+when present; procedural maps without lights report `unknown`.
+
+## Reward v3
+
+`environments/reward_v3.py` implements the urban driving objective:
+
+- target speed **25 km/h**, minimum **20 km/h**, maximum **35 km/h**
+- positive progress term
+- speed-alignment reward peaking at 25 km/h
+- lane-keeping, heading-alignment and steering-smoothness penalties
+- stopping and overspeed penalties
+- red-light / traffic-rule penalty
+- terminal success bonus and collision / out-of-road penalties
+
+All components are exposed in `info` as `reward_*` fields.
+
+## Network and RL setup
+
+- **VAE:** `vision/vae.py`, convolutional encoder/decoder for 84×84×3 frames,
+  latent dimension 32, trained on simulated camera frames.
+- **Feature extractor:** `vision/feature_extractor_v5.py` fuses the frozen VAE
+  latent with telemetry, 15 waypoints, GPS/IMU and traffic-light features.
+- **Policy/value networks:** PPO with `400` and `300` hidden layers via
+  `policy_network=[400, 300]`, `value_network=[400, 300]`.
+- **PPO:** rollout `n_steps=1024`, `n_epochs=10`, batch 512, GPU training.
+- **Environment stepping:** MetaDrive physics and camera rendering run on CPU;
+  VAE encoding and PPO updates run on CUDA when available. Worker processes
+  stay CPU-only.
+
+## Scripts
+
+```bash
+# 1. Collect camera frames and train the front-camera VAE
+PYTHONPATH=.:metadrive .venv/bin/python scripts/train_camera_vae.py \
+  --frames 3000 --episodes 25 --max-steps-per-episode 250 --epochs 4 \
+  --output checkpoints/vae_metadrive/vae.pt
+
+# 2. Train pure-RL PPO on observation v5 / reward v3
+PYTHONPATH=.:metadrive .venv/bin/python scripts/train_ppo_v5.py \
+  --timesteps 1000000 --vae checkpoints/vae_metadrive/vae.pt \
+  --experiment-name ppo_v5_camera_vae_rl --num-envs 3
+
+# 3. Evaluate a checkpoint (config snapshot restores v5/VAE/reward settings)
+PYTHONPATH=.:metadrive .venv/bin/python -m evaluation.evaluate_ppo \
+  --model checkpoints/ppo_v5_camera_vae_rl/final_model.zip \
+  --vecnormalize checkpoints/ppo_v5_camera_vae_rl/final_vecnormalize.pkl \
+  --config-json checkpoints/ppo_v5_camera_vae_rl/run_config.json \
+  --episodes 100 --start-seed 100000 --device cuda
+```
+
+## Current status in this workspace
+
+- VAE smoke artifact: `checkpoints/vae_metadrive/vae.pt` (3,000 frames, 4
+  epochs; local, gitignored).
+- PPO v5 smoke run: 1,024 environment steps with GPU updates completed
+  successfully (`checkpoints/ppo_v5_smoke/`), and the v5 evaluator path was
+  verified on 2 episodes.
+- Throughput observed: ~24 env steps/s with one CPU camera environment; GPU
+  memory used by the policy/VAE was small (<0.25 GB).
+- A full 1M-step pure-RL run has **not** been completed yet; no 85% pure-RL
+  result is claimed here. The earlier v4 result is a separate privileged
+  lidar/state imitation experiment in `EXPERT_V4_POLICY.md`.
+
+## Tests
+
+Covered by:
+
+- `tests/test_reward_v3.py`
+- `tests/test_rl_v5_observation.py`
+- `tests/test_vae_v5.py`
+- existing environment/training/evaluation tests
