@@ -180,7 +180,7 @@ Run $Uv -Arguments @("pip", "install", "--python", $Python, "--torch-backend", $
 # 4. Pinned project/MetaDrive dependencies
 # ---------------------------------------------------------------------------
 Write-Step "Installing pinned dependencies"
-$Requirements = Join-Path $Root "requirements-windows.txt"
+$Requirements = Join-Path $Root "requirements.txt"
 if (-not (Test-Path -LiteralPath $Requirements)) {
     throw "Missing requirements file: $Requirements"
 }

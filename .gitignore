@@ -1,42 +1,35 @@
 # Python
-.venv/
 __pycache__/
 *.py[cod]
 *.egg-info/
-dist/
+.venv/
 build/
-.pytest_cache
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
 
-# Dependencies
+# Local third-party MetaDrive checkout
 metadrive/
 
-# ML Models & Checkpoints
-models/
+# Local ML artifacts and training outputs
 checkpoints/
-*.zip
-*.pth
-*.pt
+bundles/
+datasets/
+logs/
+results/
+runs/
+tensorboard/
+evaluation/results/
+evaluation/videos/
+videos/
 *.zip
 *.pkl
+*.pt
+*.pth
 
-# Training outputs
-results/
-evaluation/results/
-runs/
-bundles/
-logs/
-tensorboard/
-checkpoints/
-
-# Local datasets and recorded videos
-datasets/
-videos/
-evaluation/videos/
-
-# IDE
-.vscode/
+# IDE and OS
 .idea/
-
-# OS
+.vscode/
 .DS_Store
 Thumbs.db

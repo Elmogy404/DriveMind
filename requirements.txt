@@ -1,8 +1,8 @@
-# DriveMind Windows dependencies.
+# DriveMind Python dependencies.
 #
-# PyTorch is installed separately by setup_windows.ps1 so the script can
-# download either the CPU or CUDA build for the machine. Everything else the
-# project and MetaDrive 0.4.3 need is pinned below.
+# PyTorch is installed separately (see setup_windows.ps1 or README.md) so the
+# installation can select either the CPU or CUDA build for the target machine.
+# Everything else needed by the project and MetaDrive 0.4.3 is pinned below.
 
 # Core simulator stack
 numpy==2.2.6
