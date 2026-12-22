@@ -86,12 +86,14 @@ class DriveMindCameraVAEFeatureExtractor(BaseFeaturesExtractor):
         )
 
     def _encode_image(self, image: torch.Tensor) -> torch.Tensor:
-        # Incoming SB3 image is (B, H, W, C, F) float32 in [0, 1].
+        # Incoming SB3 image is (B, H, W, C, F) in raw uint8 range [0, 255].
+        # SB3's is_image_space() does not treat a 4-D stacked image box as an
+        # image space, so we perform the [0, 1] scaling explicitly here.
         if image.ndim != 5:
             raise ValueError(f"Expected 5-D image tensor, got {tuple(image.shape)}")
         batch = image.shape[0]
         image = image.permute(0, 4, 3, 1, 2).reshape(batch, -1, 84, 84)
-        image = image.to(dtype=torch.float32)
+        image = image.to(dtype=torch.float32).div_(255.0)
         if self.freeze_vae:
             with torch.no_grad():
                 return self.vae.encode(image)

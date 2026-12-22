@@ -49,7 +49,7 @@ def test_camera_vae_feature_extractor_shapes_and_gradients(tmp_path: Path):
     )
     batch = 3
     obs = {
-        "image": torch.rand(batch, 84, 84, 3, 1),
+        "image": torch.rand(batch, 84, 84, 3, 1) * 255.0,
         "telemetry": torch.randn(batch, 4),
         "waypoints": torch.randn(batch, 15, 3),
         "gps_imu": torch.randn(batch, 10),

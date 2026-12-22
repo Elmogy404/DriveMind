@@ -113,10 +113,10 @@ def _run_heldout_evaluation(
         config.reward_version,
         "--output-dir",
         str(output_dir),
-        # Inference is tiny compared with environment stepping. CPU avoids
-        # adding another CUDA context to the post-training evaluation process.
+        # Use CUDA for policy/VAE inference in the evaluation worker when
+        # available; the MetaDrive camera/worker process stays CPU-side.
         "--device",
-        "cpu",
+        "cuda" if torch.cuda.is_available() else "cpu",
     ]
     if config.eval_speed_governor_mps is not None:
         command.extend(
