@@ -43,6 +43,11 @@ from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
 from environments import DriveMindEnv
 from environments.expert_observation import EXPERT_OBSERVATION_DIM
+from environments.rl_observation import (
+    V5_GPS_IMU_DIM,
+    V5_TRAFFIC_LIGHT_DIM,
+    V5_WAYPOINT_SHAPE,
+)
 from training.config import TrainingConfig
 from training_env import make_env
 from vision.contract import (
@@ -237,7 +242,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--observation-version",
-        choices=("v1", "v2", "v3", "v4"),
+        choices=("v1", "v2", "v3", "v4", "v5"),
         default=None,
         help=(
             "Observation contract used by the checkpoint. Defaults to "
@@ -246,7 +251,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--reward-version",
-        choices=("legacy", "v2"),
+        choices=("legacy", "v2", "v3"),
         default=None,
         help=(
             "Reward version used when building the evaluation environment. "
@@ -291,16 +296,21 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         args.speed_governor_mps = base_config.eval_speed_governor_mps
     args.base_config = base_config
 
-    if args.observation_version not in ("v1", "v2", "v3", "v4"):
+    if args.observation_version not in ("v1", "v2", "v3", "v4", "v5"):
         parser.error(
             f"unsupported observation version {args.observation_version!r}"
         )
-    if args.reward_version not in ("legacy", "v2"):
+    if args.reward_version not in ("legacy", "v2", "v3"):
         parser.error(f"unsupported reward version {args.reward_version!r}")
     if args.observation_version == "v4" and args.steering_assist_weight > 0.0:
         parser.error(
             "--steering-assist-weight is not supported for observation v4 "
             "(the 275-d vector has no navigation observation key)."
+        )
+    if args.observation_version == "v5" and args.steering_assist_weight > 0.0:
+        parser.error(
+            "--steering-assist-weight is not supported for observation v5 "
+            "(waypoints have shape (15, 3) and use the v5 contract)."
         )
 
     if args.episodes < 1:
@@ -548,6 +558,38 @@ def validate_observation(env: DriveMindEnv, obs: Mapping[str, Any]) -> None:
             raise ValueError("v4 observation contains non-finite values.")
         if float(obs.min()) < 0.0 or float(obs.max()) > 1.0:
             raise ValueError("v4 observation values are outside [0, 1].")
+        if not env.observation_space.contains(obs):
+            raise ValueError(
+                "Observation is not contained in the environment observation space."
+            )
+        return
+
+    if "waypoints" in env.observation_space.spaces:
+        for key in ("image", "telemetry", "waypoints", "gps_imu", "traffic_light"):
+            if key not in obs or not isinstance(obs[key], np.ndarray):
+                raise TypeError(f"Observation v5 key '{key}' must be a NumPy array.")
+        image = obs["image"]
+        if tuple(image.shape) != (84, 84, 3, 1):
+            raise ValueError(f"Unexpected v5 image shape: {image.shape}")
+        if image.dtype != np.uint8:
+            raise ValueError(f"Unexpected image dtype: {image.dtype}")
+        if int(image.min()) < 0 or int(image.max()) > 255:
+            raise ValueError("Image values are outside [0, 255].")
+        if tuple(obs["telemetry"].shape) != (4,) or obs["telemetry"].dtype != np.float32:
+            raise ValueError("Unexpected v5 telemetry vector.")
+        if tuple(obs["waypoints"].shape) != V5_WAYPOINT_SHAPE:
+            raise ValueError(f"Unexpected v5 waypoints shape: {obs['waypoints'].shape}")
+        if tuple(obs["gps_imu"].shape) != (V5_GPS_IMU_DIM,):
+            raise ValueError(f"Unexpected v5 gps_imu shape: {obs['gps_imu'].shape}")
+        if tuple(obs["traffic_light"].shape) != (V5_TRAFFIC_LIGHT_DIM,):
+            raise ValueError(
+                f"Unexpected v5 traffic_light shape: {obs['traffic_light'].shape}"
+            )
+        for key in ("telemetry", "waypoints", "gps_imu", "traffic_light"):
+            if obs[key].dtype != np.float32:
+                raise ValueError(f"Unexpected v5 {key} dtype: {obs[key].dtype}")
+            if not np.all(np.isfinite(obs[key])):
+                raise ValueError(f"v5 {key} contains non-finite values.")
         if not env.observation_space.contains(obs):
             raise ValueError(
                 "Observation is not contained in the environment observation space."
@@ -956,15 +998,20 @@ def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
                     raise ValueError(
                         "Saved VecNormalize does not contain per-key observation statistics."
                     )
-                if set(vec_normalize.obs_rms) != {"telemetry"}:
+                expected_rms_keys = (
+                    {"telemetry", "waypoints", "gps_imu", "traffic_light"}
+                    if args.observation_version == "v5"
+                    else {"telemetry"}
+                )
+                if set(vec_normalize.obs_rms) != expected_rms_keys:
                     raise ValueError(
-                        "Saved VecNormalize statistics are incompatible: expected only "
-                        f"'telemetry', got {sorted(vec_normalize.obs_rms)}."
+                        "Saved VecNormalize statistics are incompatible: expected "
+                        f"{sorted(expected_rms_keys)}, got {sorted(vec_normalize.obs_rms)}."
                     )
-                if vec_normalize.norm_obs_keys != ["telemetry"]:
+                if set(vec_normalize.norm_obs_keys or []) != expected_rms_keys:
                     raise ValueError(
                         "Saved VecNormalize norm_obs_keys are incompatible: expected "
-                        f"['telemetry'], got {vec_normalize.norm_obs_keys}."
+                        f"{sorted(expected_rms_keys)}, got {vec_normalize.norm_obs_keys}."
                     )
                 obs_rms_counts_before = {
                     key: float(rms.count)
@@ -1264,6 +1311,14 @@ def build_summary(
             "reward_version": args.reward_version,
             "observation_contract": (
                 {
+                    "image": "(84, 84, 3, 1) uint8 [0, 255]",
+                    "telemetry": f"({PPO_TELEMETRY_DIM_V2},) float32",
+                    "waypoints": f"{V5_WAYPOINT_SHAPE} float32",
+                    "gps_imu": f"({V5_GPS_IMU_DIM},) float32",
+                    "traffic_light": f"({V5_TRAFFIC_LIGHT_DIM},) float32",
+                }
+                if args.observation_version == "v5"
+                else {
                     "observation": (
                         f"metadrive_lidar_state ({EXPERT_OBSERVATION_DIM},) "
                         "float32 [0, 1] (obs_correction applied)"

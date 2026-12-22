@@ -22,6 +22,7 @@ from training_env import create_training_env, create_training_venv
 from vision.feature_extractor import DriveMindFeatureExtractor
 from vision.feature_extractor_v2 import DriveMindNavigationFeatureExtractor
 from vision.feature_extractor_v3 import DriveMindSensorFusionFeatureExtractor
+from vision.feature_extractor_v5 import DriveMindCameraVAEFeatureExtractor
 
 
 def _load_normalized_env(
@@ -324,7 +325,24 @@ def train(config: Optional[TrainingConfig] = None):
                     config.warm_start_vecnormalize_from,
                 )
 
-            if config.observation_version == "v4":
+            if config.observation_version == "v5":
+                if config.vae_checkpoint is None:
+                    raise ValueError(
+                        "observation_version 'v5' requires config.vae_checkpoint"
+                    )
+                policy = "MultiInputPolicy"
+                policy_kwargs = {
+                    "features_extractor_class": DriveMindCameraVAEFeatureExtractor,
+                    "features_extractor_kwargs": {
+                        "features_dim": config.features_dim,
+                        "vae_checkpoint": str(config.vae_checkpoint),
+                    },
+                    "net_arch": {
+                        "pi": config.policy_network,
+                        "vf": config.value_network,
+                    },
+                }
+            elif config.observation_version == "v4":
                 policy = "MlpPolicy"
                 policy_kwargs = {
                     "activation_fn": torch.nn.Tanh,
@@ -342,7 +360,7 @@ def train(config: Optional[TrainingConfig] = None):
                     features_extractor_class = DriveMindFeatureExtractor
                 else:
                     raise ValueError(
-                        "observation_version must be 'v1', 'v2', 'v3' or 'v4', got "
+                        "observation_version must be 'v1', 'v2', 'v3', 'v4' or 'v5', got "
                         f"{config.observation_version!r}"
                     )
 

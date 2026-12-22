@@ -11,6 +11,11 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from environments.expert_observation import EXPERT_OBSERVATION_DIM
+from environments.rl_observation import (
+    V5_GPS_IMU_DIM,
+    V5_TRAFFIC_LIGHT_DIM,
+    V5_WAYPOINT_SHAPE,
+)
 from training.config import TrainingConfig
 from vision.contract import (
     PPO_IMAGE_SHAPE,
@@ -83,6 +88,20 @@ def export_bundle(
             "shape": [EXPERT_OBSERVATION_DIM],
             "dtype": "float32",
             "range": [0.0, 1.0],
+        }
+    elif config.observation_version == "v5":
+        observation_contract = {
+            "image_shape": [84, 84, 3, 1],
+            "image_dtype": "uint8",
+            "telemetry_dim": 4,
+            "waypoints_shape": list(V5_WAYPOINT_SHAPE),
+            "gps_imu_dim": V5_GPS_IMU_DIM,
+            "traffic_light_dim": V5_TRAFFIC_LIGHT_DIM,
+            "vae_checkpoint": (
+                str(config.vae_checkpoint)
+                if config.vae_checkpoint is not None
+                else None
+            ),
         }
     else:
         uses_waypoints = config.observation_version in ("v2", "v3")
