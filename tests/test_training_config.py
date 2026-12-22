@@ -67,3 +67,38 @@ def test_v4_config_uses_safe_urban_targets_and_fixed_test_split():
     assert config.eval_start_seed == 100_000
     assert config.test_start_seed == 200_000
     assert config.test_episodes == 100
+
+
+def test_evaluator_restores_config_snapshot_defaults(tmp_path: Path):
+    from evaluation.evaluate_ppo import parse_args
+
+    config = TrainingConfig(
+        observation_version="v4",
+        reward_version="v2",
+        horizon=1234,
+        start_seed=4101,
+        num_scenarios=100,
+        eval_speed_governor_mps=5.5,
+        reward_target_speed_kmh=21.0,
+        reward_safe_speed_kmh=29.0,
+    )
+    path = config.save_json(tmp_path / "run_config.json")
+    args = parse_args(
+        [
+            "--config-json",
+            str(path),
+            "--model",
+            "model.zip",
+            "--vecnormalize",
+            "vecnormalize.pkl",
+        ]
+    )
+
+    assert args.observation_version == "v4"
+    assert args.reward_version == "v2"
+    assert args.horizon == 1234
+    assert args.train_start_seed == 4101
+    assert args.train_num_scenarios == 100
+    assert args.speed_governor_mps == 5.5
+    assert args.base_config.reward_target_speed_kmh == 21.0
+    assert args.base_config.reward_safe_speed_kmh == 29.0

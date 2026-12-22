@@ -24,6 +24,10 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
 from environments.expert_observation import EXPERT_OBSERVATION_DIM
+from environments.safety import (
+    DEFAULT_SHIELD_BRAKE_THROTTLE,
+    collision_shield_triggered,
+)
 from training.config import TrainingConfig
 
 
@@ -143,6 +147,7 @@ class DemoData:
     observations: np.ndarray
     actions: np.ndarray
     metadata: list[dict[str, Any]]
+    weights: np.ndarray
 
 
 def load_demonstrations(
@@ -150,8 +155,17 @@ def load_demonstrations(
     *,
     include_failures: bool = True,
     max_files: Optional[int] = None,
+    apply_shield_teacher: bool = False,
+    triggered_weight: float = 1.0,
 ) -> DemoData:
-    """Load ``episode_*.npz`` / ``*.npz`` demonstration files from directories."""
+    """Load demonstration files, optionally relabelling with the safety shield.
+
+    When ``apply_shield_teacher`` is true, every stored action is passed
+    through :func:`environments.safety.apply_collision_shield` using the
+    stored 275-d observation.  Triggered samples receive ``triggered_weight``
+    so the rare defensive-braking behaviour is not washed out by the dominant
+    normal-driving transitions.
+    """
     files: list[Path] = []
     for directory in directories:
         directory = Path(directory)
@@ -168,6 +182,7 @@ def load_demonstrations(
 
     observations = []
     actions = []
+    weights = []
     metadata: list[dict[str, Any]] = []
     for path in files:
         with np.load(path, allow_pickle=True) as data:
@@ -203,8 +218,31 @@ def load_demonstrations(
                 if "termination_reason" in keys
                 else None
             )
+            shield_triggers = 0
+            if apply_shield_teacher:
+                mask = np.fromiter(
+                    (
+                        collision_shield_triggered(row)
+                        for row in obs
+                    ),
+                    dtype=bool,
+                    count=obs.shape[0],
+                )
+                shield_triggers = int(np.sum(mask))
+                if shield_triggers:
+                    act = act.copy()
+                    act[mask, 1] = np.minimum(
+                        act[mask, 1], DEFAULT_SHIELD_BRAKE_THROTTLE
+                    )
+                file_weights = np.where(
+                    mask, float(triggered_weight), 1.0
+                ).astype(np.float32)
+            else:
+                file_weights = np.ones(obs.shape[0], dtype=np.float32)
+
             observations.append(obs)
             actions.append(act)
+            weights.append(file_weights)
             metadata.append(
                 {
                     "file": str(path),
@@ -213,6 +251,7 @@ def load_demonstrations(
                     "success": success,
                     "route_completion": route,
                     "termination_reason": reason,
+                    "shield_triggered": shield_triggers,
                 }
             )
 
@@ -225,6 +264,7 @@ def load_demonstrations(
     return DemoData(
         observations=np.concatenate(observations, axis=0),
         actions=np.concatenate(actions, axis=0),
+        weights=np.concatenate(weights, axis=0),
         metadata=metadata,
     )
 
@@ -281,6 +321,7 @@ def train_bc_epochs(
     device: str,
     weight_decay: float = 0.0,
     seed: int = 123,
+    sample_weights: Optional[np.ndarray] = None,
     log: Callable[[str], None] = print,
     save_latest: Optional[Callable[[int, float], None]] = None,
 ) -> list[float]:
@@ -302,6 +343,11 @@ def train_bc_epochs(
         np.asarray(observations_normalized, dtype=np.float32)
     )
     act_tensor = torch.from_numpy(np.asarray(actions, dtype=np.float32))
+    weight_tensor = (
+        torch.from_numpy(np.asarray(sample_weights, dtype=np.float32))
+        if sample_weights is not None
+        else None
+    )
     total = len(act_tensor)
     epoch_losses: list[float] = []
 
@@ -315,7 +361,14 @@ def train_bc_epochs(
             features = policy.extract_features(batch_obs)
             latent_pi = policy.mlp_extractor.forward_actor(features)
             predicted = policy.action_net(latent_pi)
-            loss = F.mse_loss(predicted, batch_act)
+            if weight_tensor is None:
+                loss = F.mse_loss(predicted, batch_act)
+            else:
+                batch_weight = weight_tensor[indices].to(device)
+                per_sample = torch.mean((predicted - batch_act) ** 2, dim=1)
+                loss = torch.sum(per_sample * batch_weight) / torch.sum(
+                    batch_weight
+                )
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(policy.parameters(), 0.5)

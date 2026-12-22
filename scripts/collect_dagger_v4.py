@@ -16,6 +16,7 @@ import torch
 from stable_baselines3 import PPO
 
 from environments import DriveMindEnv
+from environments.safety import apply_collision_shield
 from evaluation.evaluate_ppo import apply_speed_governor
 from metadrive.examples import expert
 from training.expert_imitation import load_box_normalizer, normalize_obs
@@ -37,7 +38,23 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--horizon", type=int, default=1500)
     parser.add_argument("--map-region-size", type=int, default=1024)
     parser.add_argument("--speed-governor-mps", type=float, default=6.39)
+    parser.add_argument(
+        "--action-noise",
+        type=float,
+        default=0.0,
+        help="Optional Gaussian noise added to student rollout actions to visit recovery states.",
+    )
     parser.add_argument("--seed", type=int, default=321)
+    parser.add_argument(
+        "--teacher-safety-rule",
+        action="store_true",
+        help="Apply the hand-coded collision shield to the expert teacher action.",
+    )
+    parser.add_argument(
+        "--rollout-safety-rule",
+        action="store_true",
+        help="Apply the collision shield to the student action during rollout.",
+    )
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     return parser.parse_args()
 
@@ -82,6 +99,7 @@ def main() -> None:
             observations = []
             teacher_actions = []
             student_actions = []
+            shield_flags = []
             steps = 0
             while True:
                 normalized = normalize_obs(
@@ -104,6 +122,15 @@ def main() -> None:
                     raise RuntimeError(
                         f"Student returned action shape {student_action.shape}, expected (2,)."
                     )
+                if args.action_noise > 0.0:
+                    student_action = np.clip(
+                        student_action
+                        + rng.normal(0.0, args.action_noise, size=2).astype(
+                            np.float32
+                        ),
+                        -1.0,
+                        1.0,
+                    )
 
                 teacher_action = np.clip(
                     np.asarray(
@@ -113,6 +140,11 @@ def main() -> None:
                     -1.0,
                     1.0,
                 )
+                teacher_triggered = False
+                if args.teacher_safety_rule:
+                    teacher_action, teacher_triggered = apply_collision_shield(
+                        teacher_action, obs
+                    )
                 speed = float(env._get_vehicle().speed)
                 if args.speed_governor_mps > 0:
                     teacher_action = apply_speed_governor(
@@ -124,10 +156,16 @@ def main() -> None:
                 observations.append(np.asarray(obs, dtype=np.float32).copy())
                 teacher_actions.append(teacher_action.astype(np.float32))
                 student_actions.append(student_action.astype(np.float32))
+                shield_flags.append(bool(teacher_triggered))
                 teacher_action_sum += teacher_action
 
+                rollout_action = student_action
+                if args.rollout_safety_rule:
+                    rollout_action, _ = apply_collision_shield(
+                        rollout_action, obs
+                    )
                 obs, _reward, terminated, truncated, info = env.step(
-                    student_action
+                    rollout_action
                 )
                 steps += 1
                 if terminated or truncated:
@@ -152,6 +190,7 @@ def main() -> None:
                 observation=np.asarray(observations, dtype=np.float32),
                 action=np.asarray(teacher_actions, dtype=np.float32),
                 student_action=np.asarray(student_actions, dtype=np.float32),
+                shield_triggered=np.asarray(shield_flags, dtype=bool),
                 success=np.asarray(success),
                 route_completion=np.asarray(route, dtype=np.float32),
                 termination_reason=np.asarray(reason),

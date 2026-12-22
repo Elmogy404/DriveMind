@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from environments import DriveMindEnv
-from evaluation.evaluate_ppo import apply_speed_governor
+from evaluation.evaluate_ppo import apply_speed_governor, observation_speed_mps
 from metadrive.examples import expert
 
 
@@ -46,7 +46,9 @@ def main() -> None:
             "start_seed": seeds[0],
             "map_region_size": args.map_region_size,
             "horizon": args.horizon,
-        }
+        },
+        reward_version="v2",
+        expert_observation=True,
     )
     rows = []
     try:
@@ -61,12 +63,12 @@ def main() -> None:
                 if args.speed_governor_mps > 0:
                     action = apply_speed_governor(
                         action,
-                        speed_mps=float(obs["telemetry"][0]),
+                        speed_mps=observation_speed_mps(env, obs),
                         cap_mps=args.speed_governor_mps,
                     )
                 obs, _reward, terminated, truncated, info = env.step(action)
                 steps += 1
-                speeds.append(float(obs["telemetry"][0]))
+                speeds.append(observation_speed_mps(env, obs))
                 if terminated or truncated:
                     break
 

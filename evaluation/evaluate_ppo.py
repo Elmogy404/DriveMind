@@ -1290,6 +1290,26 @@ def build_summary(
                 }
             ),
             "action_contract": "(2,) float32 in [-1, 1]",
+            "evaluation_config": {
+                "reward_target_speed_kmh": getattr(
+                    args.base_config, "reward_target_speed_kmh", None
+                ),
+                "reward_min_speed_kmh": getattr(
+                    args.base_config, "reward_min_speed_kmh", None
+                ),
+                "reward_safe_speed_kmh": getattr(
+                    args.base_config, "reward_safe_speed_kmh", None
+                ),
+                "training_speed_governor_mps": getattr(
+                    args.base_config, "training_speed_governor_mps", None
+                ),
+                "eval_speed_governor_mps": getattr(
+                    args.base_config, "eval_speed_governor_mps", None
+                ),
+                "map_region_size": getattr(
+                    args.base_config, "eval_map_region_size", None
+                ),
+            },
             "vecnormalize": dict(vecnormalize_metadata),
         },
         "metrics": {

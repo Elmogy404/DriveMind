@@ -50,6 +50,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--weight-decay", type=float, default=0.0)
     parser.add_argument("--hidden-sizes", type=int, nargs="+", default=[256, 256])
     parser.add_argument("--include-failures", action="store_true")
+    parser.add_argument(
+        "--apply-shield-teacher",
+        action="store_true",
+        help=(
+            "Relabel stored demonstrations with the hand-coded collision shield "
+            "and upweight rare braking samples. The resulting student is still "
+            "a plain learned network evaluated without the shield."
+        ),
+    )
+    parser.add_argument("--triggered-weight", type=float, default=5.0)
     parser.add_argument("--val-fraction", type=float, default=0.05)
     parser.add_argument("--seed", type=int, default=123)
     parser.add_argument(
@@ -76,11 +86,16 @@ def main() -> None:
     data = load_demonstrations(
         args.data_dirs,
         include_failures=args.include_failures,
+        apply_shield_teacher=args.apply_shield_teacher,
+        triggered_weight=args.triggered_weight,
     )
     total = len(data.actions)
+    shield_triggers = int(sum(item.get("shield_triggered", 0) for item in data.metadata))
     print(
         f"Loaded {len(data.metadata)} episodes / {total} transitions "
-        f"from {[str(path) for path in args.data_dirs]}",
+        f"from {[str(path) for path in args.data_dirs]} "
+        f"(shield_triggers={shield_triggers}, "
+        f"shield_teacher={args.apply_shield_teacher})",
         flush=True,
     )
 
@@ -96,6 +111,7 @@ def main() -> None:
 
     train_obs = data.observations[train_idx]
     train_act = data.actions[train_idx]
+    train_weights = data.weights[train_idx]
     mean, var, count = fit_observation_stats(train_obs)
     train_obs_n = normalize_obs(train_obs, mean, var)
     val_obs_n = normalize_obs(data.observations[val_idx], mean, var)
@@ -133,6 +149,7 @@ def main() -> None:
         weight_decay=args.weight_decay,
         device=device,
         seed=args.seed,
+        sample_weights=train_weights if args.apply_shield_teacher else None,
         save_latest=lambda _epoch, _loss: model.save(str(latest_path)),
     )
 
@@ -180,6 +197,9 @@ def main() -> None:
         "learning_rate": float(args.learning_rate),
         "hidden_sizes": list(args.hidden_sizes),
         "include_failures": bool(args.include_failures),
+        "apply_shield_teacher": bool(args.apply_shield_teacher),
+        "shield_triggers": shield_triggers,
+        "triggered_weight": float(args.triggered_weight),
         "seed": int(args.seed),
         "device": device,
         "train_mse": train_mse,
