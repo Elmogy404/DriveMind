@@ -61,6 +61,44 @@ class LidarObservation:
             dtype=np.float32,
         )
 
+    def perceive_with_objects(
+        self,
+        vehicle: Any,
+        physics_world: Optional[Any] = None,
+    ) -> tuple[Optional[np.ndarray], Any]:
+        """Return ``(cloud, detected_objects)`` or ``(None, None)`` if unavailable."""
+        if physics_world is None:
+            return None, None
+        try:
+            lidar = getattr(vehicle, "lidar", None)
+            if lidar is None:
+                return None, None
+            # MetaDrive exposes both a dynamic-world wrapper and a raw physics
+            # world depending on the call site.  Prefer the dynamic world.
+            world = getattr(physics_world, "dynamic_world", physics_world)
+            cloud, detected_objects = lidar.perceive(
+                vehicle,
+                world,
+                num_lasers=self.num_lasers,
+                distance=self.distance_m,
+            )
+            points = np.asarray(cloud, dtype=np.float32).reshape(-1)
+            if points.size != self.num_lasers:
+                return None, None
+            points = np.nan_to_num(points, nan=1.0, posinf=1.0, neginf=0.0)
+            return np.clip(points, 0.0, 1.0).astype(np.float32, copy=False), detected_objects
+        except (AttributeError, IndexError, TypeError, ValueError):
+            return None, None
+
+    def perceive(
+        self,
+        vehicle: Any,
+        physics_world: Optional[Any] = None,
+    ) -> Optional[np.ndarray]:
+        """Return the normalized ``(num_lasers,)`` cloud, or ``None`` if unavailable."""
+        points, _ = self.perceive_with_objects(vehicle, physics_world)
+        return points
+
     def extract(
         self,
         vehicle: Any,
@@ -72,26 +110,7 @@ class LidarObservation:
         vector.  Losing lidar must not make the observation contract fail, and
         the camera branch can still drive the vehicle.
         """
-        output = np.ones(self.shape, dtype=np.float32)
-        if physics_world is None:
-            return output
-        try:
-            lidar = getattr(vehicle, "lidar", None)
-            if lidar is None:
-                return output
-            # MetaDrive exposes both a dynamic-world wrapper and a raw physics
-            # world depending on the call site.  Prefer the dynamic world.
-            world = getattr(physics_world, "dynamic_world", physics_world)
-            cloud, _ = lidar.perceive(
-                vehicle,
-                world,
-                num_lasers=self.num_lasers,
-                distance=self.distance_m,
-            )
-            points = np.asarray(cloud, dtype=np.float32).reshape(-1)
-            if points.size != self.num_lasers:
-                return output
-            points = np.nan_to_num(points, nan=1.0, posinf=1.0, neginf=0.0)
-            return np.clip(points, 0.0, 1.0).astype(np.float32, copy=False)
-        except (AttributeError, IndexError, TypeError, ValueError):
-            return output
+        points = self.perceive(vehicle, physics_world)
+        if points is None:
+            return np.ones(self.shape, dtype=np.float32)
+        return points

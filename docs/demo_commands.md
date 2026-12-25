@@ -38,17 +38,49 @@ PowerShell and reopen WSL.
 $PY -m pytest -q tests
 ```
 
-Expected: all tests pass (`473 passed` at the time of writing).
+Expected: all tests pass (`514 passed` at the time of writing).
 
-Focused VAE/v5/RewardV3 tests:
+Focused VAE/v5/v6/v7/v8/RewardV3 tests:
 
 ```bash
-$PY -m pytest -q tests/test_vae_v5.py tests/test_rl_v5_observation.py tests/test_reward_v3.py
+$PY -m pytest -q tests/test_vae_v5.py tests/test_rl_v5_observation.py \
+  tests/test_reward_v3.py tests/test_rl_v6_observation.py \
+  tests/test_rl_v7_observation.py tests/test_rl_v8_observation.py
 ```
 
-## 3. Pure-RL v5 workflow (active track)
+## 3. Pure-RL v8 workflow (active track; v5 baseline retained below)
 
-### 3.1 Train the front-camera VAE
+### 3.0 v8 best result and commands
+
+Best v8 checkpoint: `checkpoints/ppo_v8_camera_vae_planner_lidar_lead_lr5e5/best/`
+(304,128 steps) — **60.0% validation success / 86.1% route** (20 episodes) and
+**55.0% held-out test success / 83.1% route** (100 episodes, seeds `200000..200099`).
+
+```bash
+$PY scripts/train_ppo_v5.py \
+  --observation-version v8 \
+  --timesteps 1000000 --vae checkpoints/vae_metadrive/vae.pt \
+  --experiment-name ppo_v8_camera_vae_planner_lidar_lead \
+  --num-envs 3 --n-steps 1024 --batch-size 512 --n-epochs 10 \
+  --learning-rate 0.0001 --ent-coef 0.0 \
+  --eval-frequency 100000 --checkpoint-frequency 50000 \
+  --eval-episodes 20 --test-episodes 100 --seed 4101
+
+$PY -m evaluation.evaluate_ppo \
+  --model checkpoints/ppo_v8_camera_vae_planner_lidar_lead_lr5e5/best/best_model.zip \
+  --vecnormalize checkpoints/ppo_v8_camera_vae_planner_lidar_lead_lr5e5/best/best_vecnormalize.pkl \
+  --config-json checkpoints/ppo_v8_camera_vae_planner_lidar_lead_lr5e5/run_config.json \
+  --episodes 100 --start-seed 200000 --device cuda
+```
+
+v8 applies the stability/speed + lead-vehicle reward profile automatically for
+`--observation-version v8`. See [`after_v4_work_log.md`](after_v4_work_log.md) for
+the full v5→v8 run history and [`navigation_planner_v8.md`](navigation_planner_v8.md)
+for the contract.
+
+### 3.1 Historical v5 baseline workflow (superseded by v8)
+
+#### 3.1.1 Train the front-camera VAE
 
 ```bash
 $PY scripts/train_camera_vae.py \
@@ -60,7 +92,7 @@ This collects simulated front-camera frames and trains the 84×84×3 convolution
 (latent dimension 32). The local artifact used for the current PPO run was trained on
 10,000 frames for 8 epochs (final loss 37.4, reconstruction 37.3).
 
-### 3.2 Train pure-RL PPO v5
+#### 3.1.2 Train pure-RL PPO v5 (historical)
 
 ```bash
 $PY scripts/train_ppo_v5.py \
@@ -86,7 +118,7 @@ logs/ppo_v5_camera_vae_rl/
   final_test/
 ```
 
-### 3.3 Evaluate a v5 checkpoint on held-out seeds
+#### 3.1.3 Evaluate a v5 checkpoint on held-out seeds (historical)
 
 ```bash
 $PY -m evaluation.evaluate_ppo \
@@ -99,9 +131,10 @@ $PY -m evaluation.evaluate_ppo \
 `run_config.json` restores the v5 observation contract, VAE path, RewardV3 settings,
 horizon, and other training-time choices. Use `--start-seed 300000` for Test B.
 
-Current v5 validation status (20 episodes, seeds `100000..100019`): best checkpoint at
-405,504 steps reaches 0% success and 35.9% route completion; the 506,880-step check
-reaches 27.3% route completion. Training is in progress and no 85% pure-RL claim is made.
+Historical v5 validation status (20 episodes, seeds `100000..100019`): best checkpoint
+at 405,504 steps reached 0% success and 35.9% route completion. The v5 run was
+superseded by v6/v7/v8; see [`after_v4_work_log.md`](after_v4_work_log.md) for the
+complete run history and final v8 results.
 
 ## 4. Privileged v4 lidar/state student (exploratory, separate from pure-RL track)
 

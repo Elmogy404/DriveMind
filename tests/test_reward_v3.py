@@ -74,6 +74,31 @@ def test_lane_heading_and_steering_penalties_are_negative():
     assert result.smoothness < 0.0
 
 
+def test_progress_is_gated_by_lane_and_heading_alignment():
+    centered = compute_dense(
+        route_completion=0.01,
+        previous_route_completion=0.0,
+        total_length_m=100.0,
+    )
+    near_edge = compute_dense(
+        route_completion=0.01,
+        previous_route_completion=0.0,
+        total_length_m=100.0,
+        lateral_m=1.75,
+        lane_width_m=3.5,
+    )
+    assert centered.progress == pytest.approx(0.5)
+    assert 0.0 < near_edge.progress < centered.progress
+
+
+def test_speed_reward_is_triangular_and_overspeed_is_penalized():
+    target = compute_dense(speed_mps=25.0 / 3.6)
+    midway = compute_dense(speed_mps=30.0 / 3.6)
+    over = compute_dense(speed_mps=45.0 / 3.6)
+    assert target.speed > midway.speed > 0.0
+    assert over.overspeed < -0.05
+
+
 def test_red_light_violation_and_red_light_speeding_are_penalized():
     flagged = compute_dense(traffic_light_violation=True)
     running_red = compute_dense(
@@ -124,7 +149,45 @@ def test_breakdown_info_keys_are_stable():
         "reward_stop",
         "reward_overspeed",
         "reward_smoothness",
+        "reward_yaw_rate",
+        "reward_lead_following",
         "reward_traffic_rule",
         "reward_terminal",
         "reward_total",
     }
+
+
+def test_optional_yaw_and_lead_penalties_only_apply_when_configured():
+    default = compute_dense(
+        yaw_rate_radps=1.0,
+        lead_gap_m=1.0,
+        lead_closing_speed_mps=5.0,
+    )
+    assert default.yaw_rate == 0.0
+    assert default.lead_following == 0.0
+
+    config = RewardV3Config(
+        yaw_rate_penalty=0.05,
+        lead_following_penalty=0.35,
+        lead_safe_headway_s=2.0,
+        lead_min_gap_m=4.0,
+    )
+    result = RewardV3(config).compute(
+        info={},
+        speed_mps=25.0 / 3.6,
+        route_completion=0.0,
+        previous_route_completion=0.0,
+        total_length_m=100.0,
+        lateral_m=0.0,
+        lane_width_m=3.5,
+        heading_error_rad=0.0,
+        steering_delta=0.0,
+        yaw_rate_radps=1.0,
+        lead_gap_m=1.0,
+        lead_closing_speed_mps=5.0,
+        dt=0.1,
+        terminated=False,
+    )
+    assert result.yaw_rate < 0.0
+    assert result.lead_following < 0.0
+    assert result.lead_following == pytest.approx(-0.35)

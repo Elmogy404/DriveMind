@@ -4,8 +4,16 @@
 
 ## Active research track
 
-- [`ppo_v5_pure_rl.md`](ppo_v5_pure_rl.md) — observation v5, RewardV3, VAE, PPO
-  training/evaluation, and current benchmark status for the active pure-RL track.
+- [`navigation_planner_v8.md`](navigation_planner_v8.md) — active v8 observation:
+  explicit lead-vehicle features, stability/speed reward profile, and results.
+- [`navigation_planner_v7.md`](navigation_planner_v7.md) — observation v7
+  lidar and compact obstacle/proximity features.
+- [`navigation_planner_v6.md`](navigation_planner_v6.md) — observation v6
+  route-aware navigation planner features and VAE reuse.
+- [`after_v4_work_log.md`](after_v4_work_log.md) — consolidated record of
+  v5→v8 architecture changes, experiments, results, fixes, and known issues.
+- [`ppo_v5_pure_rl.md`](ppo_v5_pure_rl.md) — historical v5 observation, RewardV3,
+  VAE, PPO baseline (superseded by v6–v8).
 
 ## Guides
 

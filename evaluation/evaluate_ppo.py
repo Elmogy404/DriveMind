@@ -43,6 +43,18 @@ from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
 from environments import DriveMindEnv
 from environments.expert_observation import EXPERT_OBSERVATION_DIM
+from environments.navigation_planner import (
+    NAV_PLANNER_DIM,
+    NAV_PLANNER_FEATURE_NAMES,
+)
+from environments.obstacle_observation import (
+    OBSTACLE_FEATURE_DIM,
+    OBSTACLE_FEATURE_NAMES,
+)
+from environments.lead_vehicle_observation import (
+    LEAD_VEHICLE_DIM,
+    LEAD_VEHICLE_FEATURE_NAMES,
+)
 from environments.rl_observation import (
     V5_GPS_IMU_DIM,
     V5_TRAFFIC_LIGHT_DIM,
@@ -242,7 +254,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--observation-version",
-        choices=("v1", "v2", "v3", "v4", "v5"),
+        choices=("v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8"),
         default=None,
         help=(
             "Observation contract used by the checkpoint. Defaults to "
@@ -296,7 +308,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         args.speed_governor_mps = base_config.eval_speed_governor_mps
     args.base_config = base_config
 
-    if args.observation_version not in ("v1", "v2", "v3", "v4", "v5"):
+    if args.observation_version not in ("v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8"):
         parser.error(
             f"unsupported observation version {args.observation_version!r}"
         )
@@ -307,10 +319,11 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
             "--steering-assist-weight is not supported for observation v4 "
             "(the 275-d vector has no navigation observation key)."
         )
-    if args.observation_version == "v5" and args.steering_assist_weight > 0.0:
+    if args.observation_version in ("v5", "v6", "v7", "v8") and args.steering_assist_weight > 0.0:
         parser.error(
-            "--steering-assist-weight is not supported for observation v5 "
-            "(waypoints have shape (15, 3) and use the v5 contract)."
+            f"--steering-assist-weight is not supported for observation "
+            f"{args.observation_version} (waypoints have shape (15, 3) and "
+            f"use the {args.observation_version} contract)."
         )
 
     if args.episodes < 1:
@@ -565,9 +578,22 @@ def validate_observation(env: DriveMindEnv, obs: Mapping[str, Any]) -> None:
         return
 
     if "waypoints" in env.observation_space.spaces:
-        for key in ("image", "telemetry", "waypoints", "gps_imu", "traffic_light"):
+        is_v6 = "navigation_planner" in env.observation_space.spaces
+        is_v7 = "lidar" in env.observation_space.spaces
+        is_v8 = "lead_vehicle" in env.observation_space.spaces
+        label = "v8" if is_v8 else ("v7" if is_v7 else ("v6" if is_v6 else "v5"))
+        expected_keys = ("image", "telemetry", "waypoints", "gps_imu", "traffic_light")
+        if is_v6:
+            expected_keys = expected_keys + ("navigation_planner",)
+        if is_v7:
+            expected_keys = expected_keys + ("lidar", "obstacle_features")
+        if is_v8:
+            expected_keys = expected_keys + ("lead_vehicle",)
+        for key in expected_keys:
             if key not in obs or not isinstance(obs[key], np.ndarray):
-                raise TypeError(f"Observation v5 key '{key}' must be a NumPy array.")
+                raise TypeError(
+                    f"Observation {label} key '{key}' must be a NumPy array."
+                )
         image = obs["image"]
         if tuple(image.shape) != (84, 84, 3, 1):
             raise ValueError(f"Unexpected v5 image shape: {image.shape}")
@@ -585,11 +611,45 @@ def validate_observation(env: DriveMindEnv, obs: Mapping[str, Any]) -> None:
             raise ValueError(
                 f"Unexpected v5 traffic_light shape: {obs['traffic_light'].shape}"
             )
-        for key in ("telemetry", "waypoints", "gps_imu", "traffic_light"):
+        vector_keys = ["telemetry", "waypoints", "gps_imu", "traffic_light"]
+        if is_v6:
+            if tuple(obs["navigation_planner"].shape) != (NAV_PLANNER_DIM,):
+                raise ValueError(
+                    "Unexpected v6 navigation_planner shape: "
+                    f"{obs['navigation_planner'].shape}"
+                )
+            vector_keys.append("navigation_planner")
+        if is_v7:
+            if tuple(obs["lidar"].shape) != PPO_LIDAR_SHAPE:
+                raise ValueError(
+                    f"Unexpected v7 lidar shape: {obs['lidar'].shape}"
+                )
+            if tuple(obs["obstacle_features"].shape) != (OBSTACLE_FEATURE_DIM,):
+                raise ValueError(
+                    "Unexpected v7 obstacle_features shape: "
+                    f"{obs['obstacle_features'].shape}"
+                )
+            if obs["lidar"].dtype != np.float32:
+                raise ValueError(
+                    f"Unexpected v7 lidar dtype: {obs['lidar'].dtype}"
+                )
+            if not np.all(np.isfinite(obs["lidar"])):
+                raise ValueError("v7 lidar contains non-finite values.")
+            if float(obs["lidar"].min()) < 0.0 or float(obs["lidar"].max()) > 1.0:
+                raise ValueError("v7 lidar values are outside [0, 1].")
+            vector_keys.extend(["obstacle_features"])
+        if is_v8:
+            if tuple(obs["lead_vehicle"].shape) != (LEAD_VEHICLE_DIM,):
+                raise ValueError(
+                    "Unexpected v8 lead_vehicle shape: "
+                    f"{obs['lead_vehicle'].shape}"
+                )
+            vector_keys.append("lead_vehicle")
+        for key in vector_keys:
             if obs[key].dtype != np.float32:
-                raise ValueError(f"Unexpected v5 {key} dtype: {obs[key].dtype}")
+                raise ValueError(f"Unexpected {label} {key} dtype: {obs[key].dtype}")
             if not np.all(np.isfinite(obs[key])):
-                raise ValueError(f"v5 {key} contains non-finite values.")
+                raise ValueError(f"{label} {key} contains non-finite values.")
         if not env.observation_space.contains(obs):
             raise ValueError(
                 "Observation is not contained in the environment observation space."
@@ -999,8 +1059,25 @@ def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
                         "Saved VecNormalize does not contain per-key observation statistics."
                     )
                 expected_rms_keys = (
-                    {"telemetry", "waypoints", "gps_imu", "traffic_light"}
-                    if args.observation_version == "v5"
+                    (
+                        {"telemetry", "waypoints", "gps_imu", "traffic_light"}
+                        | (
+                            {"navigation_planner"}
+                            if args.observation_version in ("v6", "v7", "v8")
+                            else set()
+                        )
+                        | (
+                            {"obstacle_features"}
+                            if args.observation_version in ("v7", "v8")
+                            else set()
+                        )
+                        | (
+                            {"lead_vehicle"}
+                            if args.observation_version == "v8"
+                            else set()
+                        )
+                    )
+                    if args.observation_version in ("v5", "v6", "v7", "v8")
                     else {"telemetry"}
                 )
                 if set(vec_normalize.obs_rms) != expected_rms_keys:
@@ -1316,8 +1393,41 @@ def build_summary(
                     "waypoints": f"{V5_WAYPOINT_SHAPE} float32",
                     "gps_imu": f"({V5_GPS_IMU_DIM},) float32",
                     "traffic_light": f"({V5_TRAFFIC_LIGHT_DIM},) float32",
+                    **(
+                        {
+                            "navigation_planner": f"({NAV_PLANNER_DIM},) float32",
+                            "navigation_planner_features": list(
+                                NAV_PLANNER_FEATURE_NAMES
+                            ),
+                        }
+                        if args.observation_version in ("v6", "v7", "v8")
+                        else {}
+                    ),
+                    **(
+                        {
+                            "lidar": f"{PPO_LIDAR_SHAPE} float32 [0, 1]",
+                            "obstacle_features": (
+                                f"({OBSTACLE_FEATURE_DIM},) float32"
+                            ),
+                            "obstacle_feature_names": list(
+                                OBSTACLE_FEATURE_NAMES
+                            ),
+                        }
+                        if args.observation_version in ("v7", "v8")
+                        else {}
+                    ),
+                    **(
+                        {
+                            "lead_vehicle": f"({LEAD_VEHICLE_DIM},) float32",
+                            "lead_vehicle_features": list(
+                                LEAD_VEHICLE_FEATURE_NAMES
+                            ),
+                        }
+                        if args.observation_version == "v8"
+                        else {}
+                    ),
                 }
-                if args.observation_version == "v5"
+                if args.observation_version in ("v5", "v6", "v7", "v8")
                 else {
                     "observation": (
                         f"metadrive_lidar_state ({EXPERT_OBSERVATION_DIM},) "

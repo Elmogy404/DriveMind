@@ -53,6 +53,97 @@ def _wrap_angle(angle: float) -> float:
     return (angle + math.pi) % (2.0 * math.pi) - math.pi
 
 
+def sample_route_geometry(
+    navigation: Any,
+    vehicle: Any,
+    needed_m: float,
+) -> tuple[list[np.ndarray], list[float]]:
+    """Sample world-frame points and cumulative arc lengths along the route.
+
+    Shared by the v5 waypoint extractor and the v6 navigation planner so both
+    consume exactly the same selected-route geometry.
+    """
+    points: list[np.ndarray] = []
+    cumulative: list[float] = []
+    route_index = _route_index(navigation, vehicle)
+    if route_index is None:
+        return points, cumulative
+    try:
+        checkpoints = list(navigation.checkpoints)
+    except (AttributeError, TypeError):
+        return points, cumulative
+    active_lane = getattr(vehicle, "lane", None)
+    for segment in range(route_index, len(checkpoints) - 1):
+        try:
+            lanes = navigation.map.road_network.graph[
+                checkpoints[segment]
+            ][checkpoints[segment + 1]]
+            if not lanes:
+                break
+        except (AttributeError, KeyError, IndexError, TypeError):
+            break
+        # Prefer a lane close to the ego lane on the first segment, else
+        # the road-reference lane (middle lane) as in v2 waypoints.
+        lane = None
+        if segment == route_index and active_lane is not None:
+            try:
+                lane = lanes[0]
+                for candidate in lanes:
+                    if getattr(candidate, "index", None) == getattr(
+                        active_lane, "index", object()
+                    ):
+                        lane = candidate
+                        break
+            except (AttributeError, IndexError, TypeError):
+                lane = None
+        if lane is None:
+            try:
+                lane = lanes[0]
+            except (IndexError, TypeError):
+                break
+        try:
+            length = float(lane.length)
+            width = float(lane.width)
+            lateral = 0.0
+            if segment != route_index or active_lane is None:
+                lateral = (float(len(lanes)) / 2.0 - 0.5) * width
+            if segment == route_index:
+                long0, _ = lane.local_coordinates(vehicle.position)
+                start_long = max(0.0, min(length, float(long0)))
+            else:
+                start_long = 0.0
+        except (AttributeError, IndexError, TypeError, ValueError):
+            break
+        step = 0.5
+        long_values = np.arange(start_long, length + 1e-6, step)
+        if long_values.size == 0 or long_values[-1] < length - 1e-6:
+            long_values = np.append(long_values, length)
+        for long_value in long_values:
+            try:
+                point = np.asarray(
+                    lane.position(float(long_value), float(lateral)),
+                    dtype=np.float64,
+                ).reshape(-1)[:2]
+            except (AttributeError, IndexError, TypeError, ValueError):
+                continue
+            if point.size < 2 or not np.all(np.isfinite(point)):
+                continue
+            if points:
+                previous = points[-1]
+                distance = float(np.linalg.norm(point - previous))
+                if distance < 1e-6:
+                    continue
+                cumulative.append(cumulative[-1] + distance)
+            else:
+                cumulative.append(0.0)
+            points.append(point)
+            if cumulative and cumulative[-1] >= needed_m:
+                break
+        if cumulative and cumulative[-1] >= needed_m:
+            break
+    return points, cumulative
+
+
 class RouteWaypointExtractor15:
     """Sample the next 15 points along the selected route in ego frame."""
 
@@ -88,85 +179,7 @@ class RouteWaypointExtractor15:
         vehicle: Any,
         needed_m: float,
     ) -> tuple[list[np.ndarray], list[float]]:
-        points: list[np.ndarray] = []
-        cumulative: list[float] = []
-        route_index = _route_index(navigation, vehicle)
-        if route_index is None:
-            return points, cumulative
-        try:
-            checkpoints = list(navigation.checkpoints)
-        except (AttributeError, TypeError):
-            return points, cumulative
-        active_lane = getattr(vehicle, "lane", None)
-        for segment in range(route_index, len(checkpoints) - 1):
-            try:
-                lanes = navigation.map.road_network.graph[
-                    checkpoints[segment]
-                ][checkpoints[segment + 1]]
-                if not lanes:
-                    break
-            except (AttributeError, KeyError, IndexError, TypeError):
-                break
-            # Prefer a lane close to the ego lane on the first segment, else
-            # the road-reference lane (middle lane) as in v2 waypoints.
-            lane = None
-            if segment == route_index and active_lane is not None:
-                try:
-                    lane = lanes[0]
-                    for candidate in lanes:
-                        if getattr(candidate, "index", None) == getattr(
-                            active_lane, "index", object()
-                        ):
-                            lane = candidate
-                            break
-                except (AttributeError, IndexError, TypeError):
-                    lane = None
-            if lane is None:
-                try:
-                    lane = lanes[0]
-                except (IndexError, TypeError):
-                    break
-            try:
-                length = float(lane.length)
-                width = float(lane.width)
-                lateral = 0.0
-                if segment != route_index or active_lane is None:
-                    lateral = (float(len(lanes)) / 2.0 - 0.5) * width
-                if segment == route_index:
-                    long0, _ = lane.local_coordinates(vehicle.position)
-                    start_long = max(0.0, min(length, float(long0)))
-                else:
-                    start_long = 0.0
-            except (AttributeError, IndexError, TypeError, ValueError):
-                break
-            step = 0.5
-            long_values = np.arange(start_long, length + 1e-6, step)
-            if long_values.size == 0 or long_values[-1] < length - 1e-6:
-                long_values = np.append(long_values, length)
-            for long_value in long_values:
-                try:
-                    point = np.asarray(
-                        lane.position(float(long_value), float(lateral)),
-                        dtype=np.float64,
-                    ).reshape(-1)[:2]
-                except (AttributeError, IndexError, TypeError, ValueError):
-                    continue
-                if point.size < 2 or not np.all(np.isfinite(point)):
-                    continue
-                if points:
-                    previous = points[-1]
-                    distance = float(np.linalg.norm(point - previous))
-                    if distance < 1e-6:
-                        continue
-                    cumulative.append(cumulative[-1] + distance)
-                else:
-                    cumulative.append(0.0)
-                points.append(point)
-                if cumulative and cumulative[-1] >= needed_m:
-                    break
-            if cumulative and cumulative[-1] >= needed_m:
-                break
-        return points, cumulative
+        return sample_route_geometry(navigation, vehicle, needed_m)
 
     def extract(self, vehicle: Any) -> np.ndarray:
         output = np.zeros(self.shape, dtype=np.float32)

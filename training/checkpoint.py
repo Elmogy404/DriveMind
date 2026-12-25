@@ -11,6 +11,18 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from environments.expert_observation import EXPERT_OBSERVATION_DIM
+from environments.navigation_planner import (
+    NAV_PLANNER_DIM,
+    NAV_PLANNER_FEATURE_NAMES,
+)
+from environments.obstacle_observation import (
+    OBSTACLE_FEATURE_DIM,
+    OBSTACLE_FEATURE_NAMES,
+)
+from environments.lead_vehicle_observation import (
+    LEAD_VEHICLE_DIM,
+    LEAD_VEHICLE_FEATURE_NAMES,
+)
 from environments.rl_observation import (
     V5_GPS_IMU_DIM,
     V5_TRAFFIC_LIGHT_DIM,
@@ -89,7 +101,7 @@ def export_bundle(
             "dtype": "float32",
             "range": [0.0, 1.0],
         }
-    elif config.observation_version == "v5":
+    elif config.observation_version in ("v5", "v6", "v7", "v8"):
         observation_contract = {
             "image_shape": [84, 84, 3, 1],
             "image_dtype": "uint8",
@@ -103,6 +115,25 @@ def export_bundle(
                 else None
             ),
         }
+        if config.observation_version in ("v6", "v7", "v8"):
+            observation_contract["navigation_planner_dim"] = NAV_PLANNER_DIM
+            observation_contract["navigation_planner_features"] = list(
+                NAV_PLANNER_FEATURE_NAMES
+            )
+        if config.observation_version in ("v7", "v8"):
+            observation_contract["lidar_shape"] = [int(config.lidar_num_lasers)]
+            observation_contract["lidar_distance_m"] = float(
+                config.lidar_distance_m
+            )
+            observation_contract["obstacle_features_dim"] = OBSTACLE_FEATURE_DIM
+            observation_contract["obstacle_feature_names"] = list(
+                OBSTACLE_FEATURE_NAMES
+            )
+        if config.observation_version == "v8":
+            observation_contract["lead_vehicle_dim"] = LEAD_VEHICLE_DIM
+            observation_contract["lead_vehicle_feature_names"] = list(
+                LEAD_VEHICLE_FEATURE_NAMES
+            )
     else:
         uses_waypoints = config.observation_version in ("v2", "v3")
         observation_contract = {

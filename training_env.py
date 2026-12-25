@@ -10,7 +10,13 @@ from environments.rl_observation import (
     V5_TRAFFIC_LIGHT_DIM,
     V5_WAYPOINT_SHAPE,
 )
+from environments.navigation_planner import NAV_PLANNER_DIM
+from environments.obstacle_observation import OBSTACLE_FEATURE_DIM
+from environments.lead_vehicle_observation import LEAD_VEHICLE_DIM
 from environments.rl_v5_env import RLV5Env
+from environments.rl_v6_env import RLV6Env
+from environments.rl_v7_env import RLV7Env
+from environments.rl_v8_env import RLV8Env
 from training.config import TrainingConfig
 from vision.contract import (
     PPO_IMAGE_SHAPE,
@@ -55,12 +61,16 @@ def _reward_v3_config(config: TrainingConfig) -> RewardV3Config:
         overspeed_penalty=config.reward_v3_overspeed_penalty,
         steering_smoothness_penalty=config.reward_v3_steering_smoothness_penalty,
         steering_deadband=config.reward_v3_steering_deadband,
+        yaw_rate_penalty=config.reward_v3_yaw_rate_penalty,
         red_light_penalty=config.reward_v3_red_light_penalty,
         success_bonus=config.reward_v3_success_bonus,
         out_of_road_penalty=config.reward_v3_out_of_road_penalty,
         crash_vehicle_penalty=config.reward_v3_crash_vehicle_penalty,
         crash_object_penalty=config.reward_v3_crash_object_penalty,
         crash_sidewalk_penalty=config.reward_v3_crash_sidewalk_penalty,
+        lead_following_penalty=config.reward_v3_lead_following_penalty,
+        lead_safe_headway_s=config.reward_v3_lead_safe_headway_s,
+        lead_min_gap_m=config.reward_v3_lead_min_gap_m,
     )
 
 
@@ -68,9 +78,9 @@ def make_env(config=None):
     if config is None:
         config = TrainingConfig()
 
-    if config.observation_version not in ("v1", "v2", "v3", "v4", "v5"):
+    if config.observation_version not in ("v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8"):
         raise ValueError(
-            "observation_version must be 'v1', 'v2', 'v3', 'v4' or 'v5', got "
+            "observation_version must be 'v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7' or 'v8', got "
             f"{config.observation_version!r}"
         )
     if config.reward_version not in ("legacy", "v2", "v3"):
@@ -82,7 +92,10 @@ def make_env(config=None):
     expert_observation = config.observation_version == "v4"
     navigation_observation = config.observation_version in ("v2", "v3")
     lidar_observation = config.observation_version == "v3"
-    is_v5 = config.observation_version == "v5"
+    is_v5 = config.observation_version in ("v5", "v6", "v7", "v8")
+    is_v6 = config.observation_version in ("v6", "v7", "v8")
+    is_v7 = config.observation_version in ("v7", "v8")
+    is_v8 = config.observation_version == "v8"
 
     def _init():
         common = dict(
@@ -93,8 +106,15 @@ def make_env(config=None):
             horizon=config.horizon,
         )
         if is_v5:
-            env = RLV5Env(
-                common,
+            if is_v8:
+                env_cls = RLV8Env
+            elif is_v7:
+                env_cls = RLV7Env
+            elif is_v6:
+                env_cls = RLV6Env
+            else:
+                env_cls = RLV5Env
+            vae_kwargs = dict(
                 idle_penalty=config.idle_penalty,
                 idle_speed_threshold=config.idle_speed_threshold,
                 route_progress_reward=config.route_progress_reward,
@@ -111,6 +131,10 @@ def make_env(config=None):
                 speed_governor_mps=config.training_speed_governor_mps,
                 waypoint_scale_m=config.waypoint_scale_m,
             )
+            if is_v7:
+                vae_kwargs["lidar_num_lasers"] = config.lidar_num_lasers
+                vae_kwargs["lidar_distance_m"] = config.lidar_distance_m
+            env = env_cls(common, **vae_kwargs)
             required = {
                 "image": (84, 84, 3, 1),
                 "telemetry": (PPO_TELEMETRY_DIM_V2,),
@@ -118,14 +142,24 @@ def make_env(config=None):
                 "gps_imu": (V5_GPS_IMU_DIM,),
                 "traffic_light": (V5_TRAFFIC_LIGHT_DIM,),
             }
+            if is_v6:
+                required["navigation_planner"] = (NAV_PLANNER_DIM,)
+            if is_v7:
+                required["lidar"] = (config.lidar_num_lasers,)
+                required["obstacle_features"] = (OBSTACLE_FEATURE_DIM,)
+            if is_v8:
+                required["lead_vehicle"] = (LEAD_VEHICLE_DIM,)
             actual = {
                 key: tuple(env.observation_space[key].shape)
                 for key in required
             }
             if actual != required:
                 env.close()
+                label = (
+                    "v8" if is_v8 else ("v7" if is_v7 else ("v6" if is_v6 else "v5"))
+                )
                 raise ValueError(
-                    f"Observation v5 contract mismatch: expected {required}, got {actual}."
+                    f"Observation {label} contract mismatch: expected {required}, got {actual}."
                 )
             return env
 
@@ -248,13 +282,19 @@ def create_training_env(config=None):
     # normalize only telemetry, leaving uint8 pixels untouched.
     if config.observation_version == "v4":
         norm_obs_keys = None
-    elif config.observation_version == "v5":
+    elif config.observation_version in ("v5", "v6", "v7", "v8"):
         norm_obs_keys = [
             "telemetry",
             "waypoints",
             "gps_imu",
             "traffic_light",
         ]
+        if config.observation_version in ("v6", "v7", "v8"):
+            norm_obs_keys.append("navigation_planner")
+        if config.observation_version in ("v7", "v8"):
+            norm_obs_keys.append("obstacle_features")
+        if config.observation_version == "v8":
+            norm_obs_keys.append("lead_vehicle")
     else:
         norm_obs_keys = ["telemetry"]
 

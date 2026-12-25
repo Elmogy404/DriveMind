@@ -1,5 +1,12 @@
 # PPO v5: pure-RL camera + sensor training in MetaDrive
 
+> **Historical baseline:** this document describes the v5 contract, which was
+> later extended by v6 (navigation planner), v7 (lidar/obstacle features), and
+> v8 (lead-vehicle features + stability reward profile). See
+> [`after_v4_work_log.md`](after_v4_work_log.md) and
+> [`navigation_planner_v8.md`](navigation_planner_v8.md) for the active track
+> and final results.
+
 [Back to README](../README.md) · [Demo commands](demo_commands.md)
 
 This is the active main track. It trains a PPO policy **directly from simulator
@@ -90,9 +97,11 @@ completes; during training use `best/best_model.zip` and
 - PPO v5 smoke run: 1,024 environment steps with GPU updates completed
   successfully (`checkpoints/ppo_v5_smoke/`), and the v5 evaluator path was
   verified on 2 episodes.
-- Full 1,000,000-step PPO v5 run is **in progress** (launched 22 December 2026):
-  `checkpoints/ppo_v5_camera_vae_rl/`, log `/tmp/opencode/ppo_v5_train.log`.
-  The run evaluates every 100k steps and keeps the best validation checkpoint.
+- Full 1,000,000-step PPO v5 run was historical; the v5 baseline reached best
+  validation 0% success / 35.9% route at 405,504 steps. v5 was superseded by the
+  v6–v8 track; see [`after_v4_work_log.md`](after_v4_work_log.md) for final results
+  (v8 best: 60.0% validation success / 86.1% route; 55.0% held-out test success /
+  83.1% route).
 - Validation results so far (20 episodes, seeds `100000..100019`):
 
   | Step | Success | Route completion | Mean episode length | Reward |

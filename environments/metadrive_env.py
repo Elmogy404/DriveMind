@@ -544,6 +544,7 @@ class DriveMindEnv(gym.Env):
             self._speed_governor_mps = governor if governor > 0.0 else None
         self._last_route_completion: Optional[float] = None
         self._prev_steering_action = 0.0
+        self._prev_reward_heading: Optional[float] = None
         self._num_scenarios = _require_int(self._config, "num_scenarios", 1)
         self._start_seed = _require_int(self._config, "start_seed", 0)
         self._fixed_scenario_index = (
@@ -631,6 +632,10 @@ class DriveMindEnv(gym.Env):
         self._scenario_index = index
         self._needs_reset = False
         self._prev_steering_action = 0.0
+        try:
+            self._prev_reward_heading = float(vehicle.heading_theta)
+        except (AttributeError, TypeError, ValueError):
+            self._prev_reward_heading = None
         info = dict(info)
         info["drivemind_scenario_index"] = index
         info["drivemind_metadrive_seed"] = metadrive_seed
@@ -789,6 +794,27 @@ class DriveMindEnv(gym.Env):
             info.get("red_light_violation")
             or info.get("traffic_light_violation")
         )
+        yaw_rate = 0.0
+        try:
+            heading = float(vehicle.heading_theta)
+            if self._prev_reward_heading is not None and math.isfinite(heading):
+                delta = (heading - self._prev_reward_heading + math.pi) % (
+                    2.0 * math.pi
+                ) - math.pi
+                yaw_rate = delta / self._dt
+            if math.isfinite(heading):
+                self._prev_reward_heading = heading
+        except (AttributeError, TypeError, ValueError):
+            yaw_rate = 0.0
+        auxiliary: Mapping[str, Any] = {}
+        hook = getattr(self, "_reward_auxiliary", None)
+        if callable(hook):
+            try:
+                value = hook(vehicle)
+                if isinstance(value, Mapping):
+                    auxiliary = value
+            except (AttributeError, IndexError, TypeError, ValueError):
+                auxiliary = {}
         breakdown = self._reward_v3.compute(
             info=info,
             speed_mps=float(vehicle.speed),
@@ -799,6 +825,11 @@ class DriveMindEnv(gym.Env):
             lane_width_m=lane_width,
             heading_error_rad=heading_error,
             steering_delta=steering_delta,
+            yaw_rate_radps=yaw_rate,
+            lead_gap_m=auxiliary.get("lead_gap_m"),
+            lead_closing_speed_mps=float(
+                auxiliary.get("lead_closing_speed_mps") or 0.0
+            ),
             traffic_light_red=red,
             traffic_light_violation=violation,
             dt=self._dt,

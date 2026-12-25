@@ -19,6 +19,9 @@ from training.checkpoint import export_bundle
 from training.config import TrainingConfig
 from training.warm_start import warm_start_sensor_fusion
 from training_env import create_training_env, create_training_venv
+from environments.navigation_planner import NAV_PLANNER_DIM
+from environments.obstacle_observation import OBSTACLE_FEATURE_DIM
+from environments.lead_vehicle_observation import LEAD_VEHICLE_DIM
 from vision.feature_extractor import DriveMindFeatureExtractor
 from vision.feature_extractor_v2 import DriveMindNavigationFeatureExtractor
 from vision.feature_extractor_v3 import DriveMindSensorFusionFeatureExtractor
@@ -325,22 +328,36 @@ def train(config: Optional[TrainingConfig] = None):
                     config.warm_start_vecnormalize_from,
                 )
 
-            if config.observation_version == "v5":
+            if config.observation_version in ("v5", "v6", "v7", "v8"):
                 if config.vae_checkpoint is None:
                     raise ValueError(
-                        "observation_version 'v5' requires config.vae_checkpoint"
+                        f"observation_version {config.observation_version!r} "
+                        "requires config.vae_checkpoint"
                     )
                 policy = "MultiInputPolicy"
+                feature_extractor_kwargs = {
+                    "features_dim": config.features_dim,
+                    "vae_checkpoint": str(config.vae_checkpoint),
+                }
+                if config.observation_version in ("v6", "v7", "v8"):
+                    feature_extractor_kwargs["planner_dim"] = NAV_PLANNER_DIM
+                if config.observation_version in ("v7", "v8"):
+                    feature_extractor_kwargs["lidar_dim"] = int(
+                        config.lidar_num_lasers
+                    )
+                    feature_extractor_kwargs["obstacle_dim"] = OBSTACLE_FEATURE_DIM
+                if config.observation_version == "v8":
+                    feature_extractor_kwargs["lead_dim"] = LEAD_VEHICLE_DIM
                 policy_kwargs = {
                     "features_extractor_class": DriveMindCameraVAEFeatureExtractor,
-                    "features_extractor_kwargs": {
-                        "features_dim": config.features_dim,
-                        "vae_checkpoint": str(config.vae_checkpoint),
-                    },
+                    "features_extractor_kwargs": feature_extractor_kwargs,
                     "net_arch": {
                         "pi": config.policy_network,
                         "vf": config.value_network,
                     },
+                    "log_std_init": config.log_std_init,
+                    "use_expln": config.use_expln,
+                    "squash_output": config.squash_output,
                 }
             elif config.observation_version == "v4":
                 policy = "MlpPolicy"
@@ -350,6 +367,9 @@ def train(config: Optional[TrainingConfig] = None):
                         "pi": config.policy_network,
                         "vf": config.value_network,
                     },
+                    "log_std_init": config.log_std_init,
+                    "use_expln": config.use_expln,
+                    "squash_output": config.squash_output,
                 }
             else:
                 if config.observation_version == "v3":
@@ -360,7 +380,7 @@ def train(config: Optional[TrainingConfig] = None):
                     features_extractor_class = DriveMindFeatureExtractor
                 else:
                     raise ValueError(
-                        "observation_version must be 'v1', 'v2', 'v3', 'v4' or 'v5', got "
+                        "observation_version must be 'v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7' or 'v8', got "
                         f"{config.observation_version!r}"
                     )
 
@@ -374,6 +394,9 @@ def train(config: Optional[TrainingConfig] = None):
                         "pi": config.policy_network,
                         "vf": config.value_network,
                     },
+                    "log_std_init": config.log_std_init,
+                    "use_expln": config.use_expln,
+                    "squash_output": config.squash_output,
                 }
 
             model = PPO(
@@ -391,6 +414,9 @@ def train(config: Optional[TrainingConfig] = None):
                 ent_coef=config.ent_coef,
                 vf_coef=config.vf_coef,
                 max_grad_norm=config.max_grad_norm,
+                use_sde=config.use_sde,
+                sde_sample_freq=config.sde_sample_freq,
+                target_kl=config.target_kl,
 
                 policy_kwargs=policy_kwargs,
 

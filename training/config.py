@@ -24,8 +24,11 @@ class TrainingConfig:
     # LidarStateObservation vector (240 lidar + state + navigation + other
     # vehicles) used by the learned lidar/state student.  "v5" is the pure-RL
     # front-camera + VAE + GPS/IMU + traffic-light + 15-waypoint contract.
+    # "v6" keeps all v5 keys and adds a route-aware navigation_planner vector.
+    # "v7" keeps v6 and adds a 60-beam lidar vector + compact obstacle features.
+    # "v8" keeps v7 and adds explicit lead-vehicle gap/speed/TTC features.
     observation_version: str = "v1"
-    # Optional VAE checkpoint used by observation v5.
+    # Optional VAE checkpoint used by observation v5/v6/v7/v8.
     vae_checkpoint: Optional[Path] = None
     # "legacy" preserves the original DriveMind/MetaDrive shaping.  "v2"
     # replaces dense driving/speed terms with component-based shaping.
@@ -100,12 +103,16 @@ class TrainingConfig:
     reward_v3_overspeed_penalty: float = 0.30
     reward_v3_steering_smoothness_penalty: float = 0.02
     reward_v3_steering_deadband: float = 0.05
+    reward_v3_yaw_rate_penalty: float = 0.0
     reward_v3_red_light_penalty: float = 20.0
     reward_v3_success_bonus: float = 100.0
     reward_v3_out_of_road_penalty: float = 20.0
     reward_v3_crash_vehicle_penalty: float = 30.0
     reward_v3_crash_object_penalty: float = 30.0
     reward_v3_crash_sidewalk_penalty: float = 10.0
+    reward_v3_lead_following_penalty: float = 0.0
+    reward_v3_lead_safe_headway_s: float = 2.0
+    reward_v3_lead_min_gap_m: float = 3.0
 
     # Navigation observation v2.
     waypoint_scale_m: float = 100.0
@@ -134,6 +141,15 @@ class TrainingConfig:
     ent_coef: float = 0.02
     vf_coef: float = 0.5
     max_grad_norm: float = 0.5
+    # Optional PPO exploration/action-distribution controls. gSDE with
+    # squash_output=True keeps actions smoothly inside the Box bounds instead
+    # of clipping an unbounded Gaussian at the limits.
+    use_sde: bool = False
+    sde_sample_freq: int = -1
+    log_std_init: float = 0.0
+    use_expln: bool = False
+    squash_output: bool = False
+    target_kl: Optional[float] = None
 
     # Network
     policy_network: list = field(
